@@ -46,6 +46,10 @@ Use `${name}` in templates for a path binding or required seat parameter. Capabi
 
 `tinyrig prompt SEAT` shows the replacement instructions in reading order with each source labelled. Omit the seat to see all seats. Use `--format raw` with one seat for the exact text sent as Codex's base instructions, or `--format json` for the text and provenance together. Add `--factory PATH --project PATH` for offline use. Codex applies its own runtime context and platform instructions separately.
 
+In `tinyrig inspect SEAT`, `tools` lists the TinyRig operations registered with Codex. The `permissions` section shows whether the seat also has native shell execution or hosted search. `prompt` displays TinyRig's instructions and their sources. Codex supplies the tool schemas and sandbox context at runtime.
+
+Use the template's `base_prompt` to describe the judgment the profession owns. Keep project facts and local responsibilities in `project.toml`. Put the particular behavior, commands, and evidence needed for acceptance in the assignment or its check script. When a handoff crosses a seat boundary, put the result and the reason it matters in the message itself.
+
 The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
 
 ## Assign and verify work
