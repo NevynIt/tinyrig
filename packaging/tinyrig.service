@@ -1,0 +1,14 @@
+[Unit]
+Description=TinyRig project service
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/tinyrig/service.env
+ExecStart=%h/.local/share/tinyrig/venv/bin/tinyrigd --factory %h/.config/tinyrig/factory.toml --project %h/.config/tinyrig/project.toml --state-dir %h/.local/state/tinyrig
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
