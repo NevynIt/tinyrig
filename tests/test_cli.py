@@ -101,3 +101,36 @@ def test_unix_service_is_private_exclusive_and_stops_cleanly(tmp_path, monkeypat
                 await asyncio.gather(service, return_exceptions=True)
 
     asyncio.run(verify())
+
+
+def test_prompt_displays_ordered_layers_and_exact_base(capsys):
+    offline = ["--factory", str(FACTORY), "--project", str(PROJECT)]
+    profile = config.load(FACTORY, PROJECT)
+    assert cli.main(["prompt", "strategist", *offline]) == 0
+    human = capsys.readouterr().out
+    assert human.index("factory.templates.strategist.base_prompt") < human.index("tinyrig.routing_protocol")
+    assert "Context added at runtime" in human
+
+    assert cli.main(["prompt", "strategist", "--format", "raw", *offline]) == 0
+    assert capsys.readouterr().out == profile.seats["strategist"].prompt
+    assert cli.main(["prompt", "--format", "json", *offline]) == 0
+    catalog = json.loads(capsys.readouterr().out)
+    assert [entry["seat"] for entry in catalog] == list(profile.seats)
+
+
+def test_task_log_csv_preserves_structured_details(tmp_path, monkeypatch, capsys):
+    import csv
+    from io import StringIO
+
+    event = {"event_id": 7, "task_id": "T001", "objective_id": "O001", "timestamp": 10,
+             "actor": "encoder", "action": "stall", "details": {"reason": "Need input, then retry\n"}}
+
+    def request(state, op, args):
+        assert (state, op, args) == (tmp_path, "task.log", {"id": "T001"})
+        return [event]
+
+    monkeypatch.setattr(cli, "request", request)
+    assert cli.main(["--state-dir", str(tmp_path), "task", "log", "T001", "--format", "csv"]) == 0
+    row, = csv.DictReader(StringIO(capsys.readouterr().out))
+    assert row["event_id"] == "7"
+    assert json.loads(row["details"]) == event["details"]

@@ -44,6 +44,8 @@ Use `${name}` in templates for a path binding or required seat parameter. Capabi
 
 `tinyrig inspect SEAT` returns the assembled replacement base prompt and each ordered layer with its source. Add `--factory PATH --project PATH` to compile the same information offline. Role prompt, factory culture and protocol, selected fragments, project instructions, seat instructions, logical identity and file boundaries, and TinyRig's routing protocol are shown separately. Selected skills have their own instructions and load on demand. The native tool list, sandbox, model and effort are independent controls. Incoming messages, approved task details, and a structured handover, when applicable, are added at runtime.
 
+`tinyrig prompt SEAT` shows the replacement instructions in reading order with each source labelled. Omit the seat to see all seats. Use `--format raw` with one seat for the exact text sent as Codex's base instructions, or `--format json` for the text and provenance together. Add `--factory PATH --project PATH` for offline use. Codex applies its own runtime context and platform instructions separately.
+
 The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
 
 ## Assign and verify work
@@ -55,6 +57,7 @@ Send a question through Inbox for discussion. Check **Authorize work described i
 | Show seats and current activity | `tinyrig status` |
 | Record a CLI approval | `tinyrig objective authorize "Approved scope"`, then send its ID with `tinyrig seat send strategist "Approved objective O001"` |
 | Inspect dependency, owner and evidence | `tinyrig task list` and `tinyrig task show T001` |
+| Export recorded task events | `tinyrig task log` or `tinyrig task log T001 --format csv` |
 | Grant a local integration commit | `tinyrig task authorize-commit T001` |
 | Check delivery and retry | `tinyrig message list SEAT` and `tinyrig message retry ID` after reviewing the prior attempt |
 | Pause or resume delivery to a seat | `tinyrig seat stop SEAT` or `tinyrig seat resume SEAT` |

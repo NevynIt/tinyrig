@@ -1,12 +1,15 @@
 """Operator commands for TinyRig."""
 
 import argparse
+import csv
 import json
 import socket
 import sys
 from pathlib import Path
 
 from . import config, operations, server
+
+TASK_LOG_FIELDS = ("event_id", "task_id", "objective_id", "timestamp", "actor", "action", "details")
 
 
 def request(state: Path, op: str, args: dict):
@@ -60,6 +63,9 @@ def _task_actions(commands) -> None:
     listing = _action(actions, "list", "task.list", "List tasks")
     listing.add_argument("--status")
     listing.add_argument("--seat")
+    log = _action(actions, "log", "task.log", "Export chronological task history")
+    log.add_argument("id", metavar="TASK", nargs="?", help="Restrict the export to one task")
+    log.add_argument("--format", choices=("json", "csv"), default="json")
     create = _action(actions, "create", "task.create", "Create a task under an approved objective")
     create.add_argument("--title", required=True)
     create.add_argument("--description", required=True)
@@ -133,6 +139,11 @@ def _parser() -> argparse.ArgumentParser:
     inspect.add_argument("seat")
     inspect.add_argument("--factory", type=Path, help="Factory TOML path for offline inspection")
     inspect.add_argument("--project", type=Path, help="Project TOML path for offline inspection")
+    prompt = _action(commands, "prompt", "prompt.inspect", "Show the assembled base prompt and its source layers")
+    prompt.add_argument("seat", nargs="?", help="Show all declared seats when omitted")
+    prompt.add_argument("--format", choices=("layers", "raw", "json"), default="layers")
+    prompt.add_argument("--factory", type=Path, help="Factory TOML path for offline inspection")
+    prompt.add_argument("--project", type=Path, help="Project TOML path for offline inspection")
 
     _seat_actions(commands)
     _task_actions(commands)
@@ -148,11 +159,37 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def print_result(options, result) -> None:
+    if options.operation == "prompt.inspect" and options.format == "raw":
+        sys.stdout.write(result[0]["base_prompt"])
+    elif options.operation == "prompt.inspect" and options.format == "layers":
+        for seat in result:
+            print(f"## {seat['seat']} ({seat['template']})\n")
+            print("Replacement base prompt, in order\n")
+            for index, layer in enumerate(seat["prompt_layers"], 1):
+                print(f"[{index}] {layer['source']}\n{layer['text']}\n")
+            skills = ", ".join(skill["name"] for skill in seat["skills"])
+            print(f"On-demand skills (separate from the base prompt) — {skills or 'none'}")
+            print("Context added at runtime")
+            for item in seat["runtime_context"]:
+                print(f"- {item}")
+            print()
+    elif options.operation == "task.log" and options.format == "csv":
+        writer = csv.DictWriter(sys.stdout, fieldnames=TASK_LOG_FIELDS, lineterminator="\n")
+        writer.writeheader()
+        for event in result:
+            writer.writerow(event | {"details": json.dumps(event["details"], ensure_ascii=False)})
+    else:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
 def main(argv: list[str] | None = None) -> int:
     options = _parser().parse_args(argv)
     if options.operation == "start":
         return server.run(options)
     try:
+        if options.operation == "prompt.inspect" and options.format == "raw" and options.seat is None:
+            raise ValueError("Select one seat when exporting a raw base prompt")
         if options.operation == "validate":
             project = config.load(options.factory, options.project)
             result = {
@@ -162,19 +199,18 @@ def main(argv: list[str] | None = None) -> int:
                 "factory_version": project.factory_version,
                 "seats": list(project.seats),
             }
-        elif options.operation == "inspect" and (options.factory is not None or options.project is not None):
+        elif options.operation in {"inspect", "prompt.inspect"} and (options.factory is not None or options.project is not None):
             project = config.load(options.factory or Path("factory.toml"), options.project or Path("project.toml"))
-            seat = project.seats.get(options.seat)
-            if seat is None:
-                raise ValueError(f"Unknown declared seat: {options.seat}")
-            result = project.inspect(options.seat) | {"tools": operations.native_tools(seat)}
+            result = project.inspect_prompts(options.seat)
+            if options.operation == "inspect":
+                result = result[0] | {"tools": operations.native_tools(project.seats[options.seat])}
         else:
             args = {
                 key: value for key, value in vars(options).items()
-                if key not in {"operation", "state_dir"} and value is not None
+                if key not in {"operation", "state_dir", "format"} and value is not None
             }
             result = request(server.state_directory(options.state_dir), options.operation, args)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        print_result(options, result)
     except (ValueError, OSError) as error:
         print(f"tinyrig: {error}", file=sys.stderr)
         return 1

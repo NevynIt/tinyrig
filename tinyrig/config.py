@@ -109,6 +109,13 @@ class Project:
     budget: BudgetPolicy
     max_active_per_seat: int
 
+    def inspect_prompts(self, name: str | None) -> list[dict[str, Any]]:
+        if name is None:
+            return [self.inspect(seat) for seat in self.seats]
+        if not isinstance(name, str) or name not in self.seats:
+            raise ValueError(f"Unknown declared seat: {name}")
+        return [self.inspect(name)]
+
     def inspect(self, name: str) -> dict[str, Any]:
         seat = self.seats[name]
         return {

@@ -146,3 +146,22 @@ def test_queue_failure_rolls_back_assignment(rig):
         board.handle("task.assign", {"id": task, "seat": "encoder"}, "manager")
     assert board.handle("task.show", {"id": task}, "manager")["status"] == "backlog"
     assert rig.db.execute("SELECT COUNT(*) FROM queued").fetchone()[0] == 0
+
+
+def test_task_log_exports_existing_history_in_event_order(rig):
+    board = rig.board
+    objective = authorize(board)
+    first = create(board, objective)["id"]
+    second = create(board, objective)["id"]
+    board.handle("task.assign", {"id": first, "seat": "encoder"}, "manager")
+
+    events = board.handle("task.log", {}, "human")
+    assert [event["task_id"] for event in events] == [first, second, first]
+    assert [event["event_id"] for event in events] == [1, 2, 3]
+    assert {event["objective_id"] for event in events} == {objective}
+    assert events[-1]["details"]["owner"] == "encoder"
+    assert board.handle("task.log", {"id": first}, "human") == [events[0], events[2]]
+    with pytest.raises(ValueError, match="Unknown task"):
+        board.handle("task.log", {"id": "T999"}, "human")
+    with pytest.raises(ValueError, match="operator"):
+        board.handle("task.log", {}, "manager")

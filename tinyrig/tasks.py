@@ -122,6 +122,10 @@ class TaskBoard:
             return [self.objective(row) for row in self.db.execute("SELECT * FROM objectives ORDER BY seq")]
         if op == "task.list":
             return self.list_tasks(args.get("status"), args.get("seat"))
+        if op == "task.log":
+            if actor != "human":
+                raise ValueError("Only the operator can export the task log")
+            return self.log(args.get("id"))
         if op == "task.show":
             task = self.get_task(args.get("id"))
             history = self.db.execute(
@@ -152,6 +156,24 @@ class TaskBoard:
                     return self.review(op, args, actor)
                 case _:
                     raise ValueError(f"Unknown task board operation {op}")
+
+    def log(self, task_id: str | None) -> list[dict]:
+        task_seq = self.get_task(task_id)["seq"] if task_id is not None else None
+        rows = self.db.execute(
+            """SELECT h.seq AS event_id, h.task_seq, t.objective_seq, h.timestamp,
+                      h.actor, h.action, h.details
+               FROM task_history h JOIN tasks t ON t.seq = h.task_seq
+               WHERE (? IS NULL OR h.task_seq = ?) ORDER BY h.seq""",
+            (task_seq, task_seq),
+        )
+        events = []
+        for row in rows:
+            event = dict(row)
+            event["task_id"] = identifier("T", event.pop("task_seq"))
+            event["objective_id"] = identifier("O", event.pop("objective_seq"))
+            event["details"] = json.loads(event["details"])
+            events.append(event)
+        return events
 
     def active(self, seat: str) -> list[dict]:
         rows = self.db.execute(

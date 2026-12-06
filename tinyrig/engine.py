@@ -743,6 +743,8 @@ class Engine:
             case "inspect":
                 self.seat(name)
                 return self.project.inspect(name) | {"tools": operations.native_tools(self.project.seats[name])}
+            case "prompt.inspect":
+                return self.project.inspect_prompts(name)
             case "seat.list" | "context.status":
                 return [self.seat_status(seat) for seat in self.project.seats]
             case "seat.status":
