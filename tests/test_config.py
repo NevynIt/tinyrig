@@ -1,0 +1,117 @@
+from pathlib import Path
+
+import pytest
+
+from tinyrig.config import load
+
+FACTORY = '''
+schema_version = 1
+[factory]
+name = "sample"
+version = "1"
+[common]
+culture = "Work within approved scope."
+[skills.contract]
+description = "Contracts"
+instructions = "Read the interface before writing."
+[skills.internal]
+description = "Internal"
+instructions = "Unrelated procedure."
+[templates.strategist]
+base_prompt = "Product strategy only."
+capabilities = ["message", "task_read"]
+[templates.manager]
+base_prompt = "Plan and verify work."
+capabilities = ["message", "task_manage"]
+[templates.implementer]
+parameters = ["module"]
+base_prompt = "Implement the module at ${module}."
+capabilities = ["message", "file_read", "file_write", "build"]
+read = ["docs"]
+write = ["${module}"]
+skills = ["contract"]
+'''
+PROJECT = '''
+schema_version = 1
+[project]
+name = "Fixture"
+factory = "sample"
+factory_version = "1"
+repository = "."
+[seats.strategist]
+template = "strategist"
+[seats.project_manager]
+template = "manager"
+[seats.alpha]
+template = "implementer"
+module = "modules/a"
+instructions = "Own alpha conversion."
+[seats.beta]
+template = "implementer"
+module = "modules/b"
+'''
+
+
+@pytest.fixture
+def config_files(tmp_path):
+    for directory in ("docs", "modules/a", "modules/a/tests", "modules/b"):
+        (tmp_path / directory).mkdir(parents=True, exist_ok=True)
+    factory, project = tmp_path / "factory.toml", tmp_path / "project.toml"
+    factory.write_text(FACTORY)
+    project.write_text(PROJECT)
+    return factory, project
+
+
+def test_compiles_role_and_provenance(config_files):
+    project = load(*config_files)
+    alpha = project.seats["alpha"]
+    assert alpha.name != project.seats["beta"].name
+    assert alpha.write == (project.repository / "modules/a",)
+    assert alpha.shell and not project.seats["project_manager"].shell
+    assert "Implement the module at modules/a." in alpha.prompt
+    assert "Own alpha conversion." in alpha.prompt
+    assert "Plan and verify work." not in alpha.prompt
+    assert "Unrelated procedure." not in alpha.prompt
+    assert "Read the interface before writing." not in alpha.prompt
+    assert [skill.name for skill in alpha.skills] == ["contract"]
+    assert project.inspect("alpha")["provenance"]["factory_path"] == str(config_files[0])
+
+
+def test_project_can_narrow_permissions(config_files):
+    factory, path = config_files
+    path.write_text(PROJECT.replace('module = "modules/a"', '''
+module = "modules/a"
+write = ["modules/a/tests"]
+read = []
+skills = []
+capabilities = ["message", "file_write"]
+'''))
+    seat = load(factory, path).seats["alpha"]
+    assert seat.write[0].name == "tests"
+    assert not seat.shell and not seat.read and not seat.skills
+
+
+@pytest.mark.parametrize(("old", "new", "error"), [
+    ('factory_version = "1"', 'factory_version = "2"', "requires factory"),
+    ('module = "modules/b"', 'module = "modules/a/tests"', "conflicting writable ownership"),
+    ('module = "modules/b"', 'module = "../outside"', "repository-relative"),
+    ('module = "modules/b"', 'module = ".git"', "unprotected"),
+    ('module = "modules/b"', 'module = "modules/b"\nwrite = ["docs"]', "exceed"),
+    ('module = "modules/b"', 'module = "modules/b"\nskills = ["internal"]', "skill selection"),
+    ('module = "modules/b"', 'module = "modules/b"\ncapabilities = ["web_search"]', "expanded"),
+    ('module = "modules/b"', 'module = "modules/b"\neffort = "ultra"', "reasoning effort"),
+    ('module = "modules/b"', 'module = "missing"', "missing"),
+])
+def test_config_rejects_invalid_or_expanding_definitions(config_files, old, new, error):
+    factory, path = config_files
+    path.write_text(PROJECT.replace(old, new))
+    with pytest.raises(ValueError, match=error):
+        load(factory, path)
+
+
+def test_config_rejects_symlink_bindings(config_files):
+    factory, path = config_files
+    (path.parent / "linked").symlink_to(Path("modules/b"), target_is_directory=True)
+    path.write_text(PROJECT.replace('module = "modules/b"', 'module = "linked"'))
+    with pytest.raises(ValueError, match="symbolic link"):
+        load(factory, path)
