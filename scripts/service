@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Configure and optionally start a dedicated TinyRig systemd user service."""
+
+import argparse
+import getpass
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+from _quickstart import ROOT, state_home, venv_path
+
+MANAGED = "# Managed by TinyRig scripts/service"
+
+
+def _existing_private(path: Path) -> str | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError(f"{path} must be a regular file owned by you with mode 0600")
+        return stream.read()
+
+
+def _create_private(path: Path, contents: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(contents)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _quote_unit(value: str | Path) -> str:
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
+
+
+def _unit(command: list, env_file: Path, codex: Path) -> str:
+    if any(char in str(value) for value in [*command, env_file] for char in "\0\r\n"):
+        raise ValueError("Service paths must be single-line paths")
+    # The : prefix disables environment substitution. Percent specifiers still need escaping.
+    start = " ".join(_quote_unit(value) for value in [f":{command[0]}", *command[1:]])
+    search_path = f"PATH={codex.parent}:{Path.home() / '.local/bin'}:/usr/local/bin:/usr/bin:/bin"
+    return f"""{MANAGED}
+[Unit]
+Description=TinyRig project service
+
+[Service]
+Type=simple
+Environment={_quote_unit(search_path)}
+EnvironmentFile={str(env_file).replace("%", "%%")}
+ExecStart={start}
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def _inbox_env(password: str) -> str:
+    if any(char in password for char in "\0\r\n"):
+        raise ValueError("The Inbox password must be a single line")
+    if not password:
+        return MANAGED + "\n"
+    escaped = password.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{MANAGED}\nTINYRIG_INBOX_PASSWORD="{escaped}"\n'
+
+
+def _login(codex: Path, state: Path, env: dict) -> None:
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = state.stat()
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError(f"{state} must be owned by you and have mode 0700")
+    home = state / "codex"
+    if home.is_symlink():
+        raise ValueError(f"The private Codex home must not be a symlink: {home}")
+    home.mkdir(mode=0o700, exist_ok=True)
+    native = env | {"CODEX_HOME": str(home)}
+    status = subprocess.run([codex, "login", "status"], env=native, capture_output=True)
+    if status.returncode:
+        subprocess.run([codex, "login", "--device-auth"], env=native, check=True)
+    else:
+        print("Already signed in to the service's Codex home.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--factory", type=Path, required=True, help="Factory TOML path")
+    parser.add_argument("--project", type=Path, required=True, help="Project TOML path")
+    parser.add_argument("--name", default="tinyrig", help="User service name (default tinyrig)")
+    parser.add_argument("--venv", type=Path, help="Installed TinyRig virtual environment")
+    parser.add_argument("--state-dir", type=Path, help="Private runtime state directory")
+    parser.add_argument("--inbox-port", type=int, default=8765, help="Loopback Inbox port (default 8765)")
+    parser.add_argument("--codex", default="codex", help="Codex CLI executable (default codex)")
+    parser.add_argument("--login", action="store_true", help="Sign in to the service's private native Codex home")
+    parser.add_argument("--start", action="store_true", help="Enable and start the systemd user service")
+    args = parser.parse_args()
+    name = args.name.removesuffix(".service")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", name):
+        raise ValueError("Use a service name with letters, digits, underscores, dots or hyphens")
+    if not 1 <= args.inbox_port <= 65535:
+        raise ValueError("Inbox port must be between 1 and 65535")
+    service_name = name + ".service"
+    environment = venv_path(args.venv)
+    cli, daemon = environment / "bin/tinyrig", environment / "bin/tinyrigd"
+    if not cli.is_file() or not daemon.is_file():
+        raise ValueError(f"TinyRig is missing in {environment}. Run scripts/setup first.")
+    executable = shutil.which(args.codex)
+    if not executable:
+        raise ValueError("Codex CLI is missing. Install it or select the executable with --codex.")
+    codex = Path(executable).absolute()
+    env = os.environ.copy()
+    password = env.pop("TINYRIG_INBOX_PASSWORD", None)
+    config = ["--factory", args.factory.expanduser().resolve(), "--project", args.project.expanduser().resolve()]
+    validated = subprocess.run([cli, "validate", *config], env=env, check=True, text=True, stdout=subprocess.PIPE)
+    repository = Path(json.loads(validated.stdout)["repository"])
+    default_state = state_home() if name == "tinyrig" else state_home().with_name(f"tinyrig-{name}")
+    state = (args.state_dir or default_state).expanduser().resolve()
+    if any(state.is_relative_to(path) or path.is_relative_to(state) for path in (repository, ROOT)):
+        raise ValueError("Choose a private state directory outside both project and TinyRig checkouts")
+    if len(os.fsencode(state / "control.sock")) >= 108:
+        raise ValueError("Choose a shorter state directory for the Unix control socket")
+    xdg_config = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config").expanduser().resolve()
+    unit_file = xdg_config / "systemd/user" / service_name
+    env_file = xdg_config / "tinyrig/services" / (name + ".env")
+    command = [daemon, *config, "--state-dir", state, "--codex", codex, "--inbox-port", str(args.inbox_port)]
+    unit = _unit(command, env_file, codex)
+    existing_unit = _existing_private(unit_file)
+    if existing_unit is not None and existing_unit != unit:
+        raise ValueError(f"{unit_file} already exists with different settings. Choose another service name.")
+    existing_env = _existing_private(env_file)
+    if existing_env is not None and existing_env.splitlines()[:1] != [MANAGED]:
+        raise ValueError(f"{env_file} already exists. Choose another service name.")
+
+    if existing_env is None:
+        if password is None and sys.stdin.isatty():
+            password = getpass.getpass("Inbox password (Enter for terminal-only): ")
+        _create_private(env_file, _inbox_env(password or ""))
+    if existing_unit is None:
+        _create_private(unit_file, unit)
+    print(f"User unit at {unit_file}\nPrivate runtime state at {state}", flush=True)
+    if args.login:
+        _login(codex, state, env)
+    if args.start:
+        subprocess.run(["systemctl", "--user", "daemon-reload"], env=env, check=True)
+        subprocess.run(["systemctl", "--user", "enable", "--now", service_name], env=env, check=True)
+        print(f"Started {service_name}. View logs with journalctl --user -u {service_name}.")
+    else:
+        print("Run this command with --start to enable and run the service.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"service: {error}") from None
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None

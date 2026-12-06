@@ -36,6 +36,7 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
     status = {
         "enabled": policy.enabled, "paused": paused, "override": override,
         "target_remaining_percent": target, "observed_at": observation.get("observed_at"),
+        "minimum_remaining_percent": policy.minimum_remaining,
         "telemetry": "available" if windows else "unknown", "windows": windows,
         "reset_credits": observation.get("reset_credits") if current else None,
         "max_concurrent": policy.max_concurrent,
@@ -71,6 +72,12 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         status |= {"discretionary": False, "reason": "provider account limit", "hard_limit": True}
     else:
         status["hard_limit"] = False
+    status["admission_stopped"] = status["hard_limit"]
+    if policy.minimum_remaining and not status["hard_limit"]:
+        if not windows:
+            status |= {"admission_stopped": True, "discretionary": False, "reason": "allowance floor requires fresh telemetry"}
+        elif any(100 - window["used_percent"] <= policy.minimum_remaining for window in windows):
+            status |= {"admission_stopped": True, "discretionary": False, "reason": "minimum remaining allowance reached"}
     return status
 
 

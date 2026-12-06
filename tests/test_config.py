@@ -11,6 +11,9 @@ name = "sample"
 version = "1"
 [common]
 culture = "Work within approved scope."
+protocol = "Use the task board."
+[fragments]
+validation = "Verify behavior before reporting."
 [skills.contract]
 description = "Contracts"
 instructions = "Read the interface before writing."
@@ -30,6 +33,7 @@ capabilities = ["message", "file_read", "file_write", "build"]
 read = ["docs"]
 write = ["${module}"]
 skills = ["contract"]
+fragments = ["validation"]
 '''
 PROJECT = '''
 schema_version = 1
@@ -38,6 +42,7 @@ name = "Fixture"
 factory = "sample"
 factory_version = "1"
 repository = "."
+instructions = "Preserve the public interface."
 [seats.strategist]
 template = "strategist"
 [seats.project_manager]
@@ -75,6 +80,21 @@ def test_compiles_role_and_provenance(config_files):
     assert "Read the interface before writing." not in alpha.prompt
     assert [skill.name for skill in alpha.skills] == ["contract"]
     assert project.inspect("alpha")["provenance"]["factory_path"] == str(config_files[0])
+    compiled = project.inspect("alpha")
+    assert [layer["source"] for layer in compiled["prompt_layers"]] == [
+        "factory.templates.implementer.base_prompt",
+        "factory.common.culture",
+        "factory.common.protocol",
+        "factory.fragments.validation",
+        "project.project.instructions",
+        "project.seats.alpha.instructions",
+        "tinyrig.seat_identity",
+        "tinyrig.file_permissions",
+        "tinyrig.routing_protocol",
+    ]
+    assert "\n\n".join(layer["text"] for layer in compiled["prompt_layers"]) == compiled["base_prompt"]
+    assert compiled["skills"][0]["instructions"] == "Read the interface before writing."
+    assert compiled["runtime_context"]
 
 
 def test_project_can_narrow_permissions(config_files):
@@ -115,3 +135,36 @@ def test_config_rejects_symlink_bindings(config_files):
     path.write_text(PROJECT.replace('module = "modules/b"', 'module = "linked"'))
     with pytest.raises(ValueError, match="symbolic link"):
         load(factory, path)
+
+
+def test_shipped_factory_binds_to_a_distinct_project(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    shipped = load(root / "factory.toml", root / "examples/two-modules/project.toml")
+    for directory in ("design/contracts", "handbook", "components/conversion"):
+        (tmp_path / directory).mkdir(parents=True)
+    project_file = tmp_path / "project.toml"
+    project_file.write_text(f"""
+schema_version = 1
+[project]
+name = "Unit Mapper"
+factory = "{shipped.factory}"
+factory_version = "{shipped.factory_version}"
+repository = "."
+inbox_seat = "product"
+manager_seat = "delivery"
+[paths]
+interfaces = "design/contracts"
+documentation = "handbook"
+[seats.product]
+template = "strategist"
+[seats.delivery]
+template = "project_manager"
+[seats.conversion]
+template = "implementer"
+module_path = "components/conversion"
+""")
+    rebound = load(root / "factory.toml", project_file)
+    assert rebound.name != shipped.name
+    assert rebound.factory_path == shipped.factory_path
+    assert rebound.seats["conversion"].write == (tmp_path / "components/conversion",)
+    assert rebound.inbox_seat == "product" and rebound.manager_seat == "delivery"

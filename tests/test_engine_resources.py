@@ -105,6 +105,43 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
     assert status({}, override=True)["discretionary"]
 
 
+def test_allowance_floor_blocks_all_new_turns_with_override_or_unknown_telemetry(tmp_path):
+    from dataclasses import replace
+
+    async def verify():
+        pilot = replace(project(), budget=BudgetPolicy(minimum_remaining=52))
+        engine = Engine(pilot, tmp_path / "floor.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            await engine.dispatch("budget.resume", {"override": True})
+            engine.next_limits = engine.now() + 60
+            with engine.db:
+                engine.store.save_setting("allowance", {})
+            message = await engine.dispatch("inbox.send", {"body": "A human question"})
+            await engine.step()
+            assert engine.budget()["admission_stopped"]
+            assert not runtime.turns and engine.store.message(message["id"])["state"] == "queued"
+
+            reading = await runtime.limits()
+            reading["rateLimits"]["secondary"] = {
+                "usedPercent": 48, "windowDurationMins": 300, "resetsAt": engine.now() + 50,
+            }
+            engine.emit("account/rateLimits/updated", reading)
+            await engine.step()
+            assert engine.budget()["reason"] == "minimum remaining allowance reached"
+            assert not runtime.turns
+
+            del reading["rateLimits"]["secondary"]
+            engine.emit("account/rateLimits/updated", reading)
+            await engine.step()
+            assert runtime.turns[-1][0] == "strategist"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
     async def verify():
         clock = Clock()

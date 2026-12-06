@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Prepare a private Label Line demo and optionally start TinyRig."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import hashlib
+import os
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from _quickstart import ROOT, data_home, state_home, venv_path
+
+SOURCE = ROOT / "examples/two-modules"
+
+
+def prepare_demo(destination: Path) -> None:
+    if destination.is_relative_to(SOURCE) or SOURCE.is_relative_to(destination):
+        raise ValueError("Choose a destination separate from the shipped example")
+    if destination.exists():
+        if not destination.is_dir():
+            raise ValueError(f"The demo destination is not a directory: {destination}")
+        if any(destination.iterdir()):
+            if not all((destination / name).is_file() for name in ("factory.toml", "project.toml")):
+                raise ValueError(f"{destination} already contains work. Choose a new or empty destination.")
+            return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".tinyrig-demo-", dir=destination.parent) as scratch:
+        project = Path(scratch) / "project"
+        shutil.copytree(
+            SOURCE, project, symlinks=True,
+            ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".git", ".codex",
+                                          ".aws", ".env*", ".tinyrig", "auth.json", "*.db", "*.db-*"),
+        )
+        with (project / "factory.toml").open("xb") as factory:
+            factory.write((ROOT / "factory.toml").read_bytes())
+        # A nonempty destination cannot be replaced even if it appeared during copying.
+        project.rename(destination)
+
+
+def demo_state(destination: Path, default_demo: Path, override: Path | None) -> Path:
+    name = "demo"
+    if destination != default_demo:
+        digest = hashlib.sha256(os.fsencode(destination)).hexdigest()[:12]
+        name = f"demo-{digest}"
+    state = (override or state_home() / name).expanduser().resolve()
+    if state.is_relative_to(destination) or destination.is_relative_to(state):
+        raise ValueError("Choose a private state directory separate from the demo")
+    if state.is_relative_to(ROOT) or ROOT.is_relative_to(state):
+        raise ValueError("Choose a private state directory outside the TinyRig checkout")
+    if len(os.fsencode(state / "control.sock")) >= 108:
+        raise ValueError("Choose a shorter state directory for the Unix control socket")
+    return state
+
+
+def login(codex: str, state: Path) -> None:
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = state.stat()
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError(f"{state} must be owned by you and have mode 0700")
+    codex_home = state / "codex"
+    if codex_home.is_symlink():
+        raise ValueError(f"The private Codex home must not be a symlink: {codex_home}")
+    codex_home.mkdir(mode=0o700, exist_ok=True)
+    native_env = os.environ | {"CODEX_HOME": str(codex_home)}
+    native_env.pop("TINYRIG_INBOX_PASSWORD", None)
+    status = subprocess.run([codex, "login", "status"], env=native_env, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    if status.returncode:
+        subprocess.run([codex, "login", "--device-auth"], env=native_env, check=True)
+    else:
+        print("Already signed in to the demo's Codex home.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path, nargs="?", help="Demo directory (XDG data by default)")
+    parser.add_argument("--venv", type=Path, help="TinyRig virtual environment")
+    parser.add_argument("--state-dir", type=Path, help="Private runtime state directory for this demo")
+    parser.add_argument("--codex", default="codex", help="Codex CLI executable (default codex)")
+    parser.add_argument("--inbox-port", type=int, default=8765, help="Loopback Inbox port (default 8765)")
+    parser.add_argument("--login", action="store_true", help="Sign in to the demo's private native Codex home")
+    parser.add_argument("--start", action="store_true", help="Start TinyRig in the foreground")
+    args = parser.parse_args()
+    if sys.version_info < (3, 11):
+        raise ValueError("TinyRig requires Python 3.11 or later")
+    if not 1 <= args.inbox_port <= 65535:
+        raise ValueError("Inbox port must be between 1 and 65535")
+    default_demo = (data_home() / "demo").resolve()
+    destination = (args.destination or default_demo).expanduser().resolve()
+    state = demo_state(destination, default_demo, args.state_dir)
+    environment = venv_path(args.venv)
+    tinyrig = environment / "bin/tinyrig"
+    if not tinyrig.is_file():
+        raise ValueError(f"TinyRig is missing at {tinyrig}. Run scripts/setup for this environment.")
+    prepare_demo(destination)
+    config = ["--factory", str(destination / "factory.toml"), "--project", str(destination / "project.toml")]
+    subprocess.run([tinyrig, "validate", *config], check=True)
+    print(f"Demo project at {destination}\nPrivate runtime state at {state}", flush=True)
+
+    codex = None
+    if args.login or args.start:
+        selected = shutil.which(args.codex)
+        if selected is None:
+            raise ValueError("Codex CLI is missing. Install it or select the executable with --codex.")
+        codex = str(Path(selected).absolute())
+    if args.login:
+        login(codex, state)
+    if not args.start:
+        print("Run this command with --start to launch the service. Add --login for first-time Codex sign-in.")
+        return
+    service_env = os.environ.copy()
+    if not service_env.get("TINYRIG_INBOX_PASSWORD") and sys.stdin.isatty():
+        password = getpass.getpass("Inbox password (Enter for terminal-only): ")
+        if password:
+            service_env["TINYRIG_INBOX_PASSWORD"] = password
+    if service_env.get("TINYRIG_INBOX_PASSWORD"):
+        print(f"Inbox at http://127.0.0.1:{args.inbox_port}/ as operator")
+    print("Inspect the service from another terminal with " +
+          shlex.join([str(tinyrig), "--state-dir", str(state), "status"]), flush=True)
+    command = [str(tinyrig), "start", *config, "--state-dir", str(state), "--codex", codex,
+               "--inbox-port", str(args.inbox_port)]
+    os.execve(tinyrig, command, service_env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"demo: {error}") from None
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None

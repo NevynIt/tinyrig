@@ -2,7 +2,7 @@ schema_version = 1
 
 [factory]
 name = "modular-development"
-version = "1.0.0"
+version = "1.0.1"
 
 [common]
 culture = "Keep work small and verifiable. Respect ownership, communicate directly, and return to idle after reporting."
@@ -149,10 +149,10 @@ effort = "low"
 max_effort = "medium"
 
 [templates.integrator]
-base_prompt = "You are an integration engineer. Assemble accepted components through their public contracts, maintain the integration code, and verify the assembled result. Give the operator the evidence needed to publish it."
+base_prompt = "You are an integration engineer. Assemble accepted components through their public contracts, maintain the integration code, and verify the assembled result. When the operator grants a scoped local Git commit for your started task, record the verified changes through the TinyRig Git tool. Give the operator the evidence needed to publish."
 fragments = ["bounded_work", "verification"]
 skills = ["integration_review"]
-capabilities = ["message", "task_read", "task_report", "file_read", "file_write", "build"]
+capabilities = ["message", "task_read", "task_report", "file_read", "file_write", "build", "git_commit"]
 read = ["${interfaces}", "${modules}", "${integration}", "${documentation}", "${tests}"]
 write = ["${integration}"]
 effort = "medium"

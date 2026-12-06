@@ -6,7 +6,7 @@ import socket
 import sys
 from pathlib import Path
 
-from . import config, server
+from . import config, operations, server
 
 
 def request(state: Path, op: str, args: dict):
@@ -78,6 +78,7 @@ def _task_actions(commands) -> None:
         ("submit", "Submit a task with evidence"),
         ("accept", "Accept submitted work"),
         ("reject", "Return submitted work for rework"),
+        ("authorize-commit", "Authorize one scoped local commit for a task"),
     ):
         task = _action(actions, action, f"task.{action}", help_text)
         task.add_argument("id", metavar="task")
@@ -128,7 +129,10 @@ def _parser() -> argparse.ArgumentParser:
     server.add_server_arguments(start, state_default=argparse.SUPPRESS)
     _action(commands, "stop", server.SHUTDOWN, "Stop the service")
     _action(commands, "status", "status", "Show project status")
-    _action(commands, "inspect", "inspect", "Inspect a seat's resolved configuration").add_argument("seat")
+    inspect = _action(commands, "inspect", "inspect", "Inspect a seat's resolved configuration")
+    inspect.add_argument("seat")
+    inspect.add_argument("--factory", type=Path, help="Factory TOML path for offline inspection")
+    inspect.add_argument("--project", type=Path, help="Project TOML path for offline inspection")
 
     _seat_actions(commands)
     _task_actions(commands)
@@ -158,6 +162,12 @@ def main(argv: list[str] | None = None) -> int:
                 "factory_version": project.factory_version,
                 "seats": list(project.seats),
             }
+        elif options.operation == "inspect" and (options.factory is not None or options.project is not None):
+            project = config.load(options.factory or Path("factory.toml"), options.project or Path("project.toml"))
+            seat = project.seats.get(options.seat)
+            if seat is None:
+                raise ValueError(f"Unknown declared seat: {options.seat}")
+            result = project.inspect(options.seat) | {"tools": operations.native_tools(seat)}
         else:
             args = {
                 key: value for key, value in vars(options).items()

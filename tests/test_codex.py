@@ -4,9 +4,7 @@ import asyncio
 import json
 import os
 import shutil
-import threading
 import tomllib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -54,73 +52,20 @@ def test_generated_codex_profile(tmp_path):
     }
 
 
-class CaptureProvider(BaseHTTPRequestHandler):
-    def log_message(self, *_):
-        pass
-
-    def do_POST(self):
-        payload = json.loads(self.rfile.read(int(self.headers["content-length"])))
-        self.server.captures.append(payload)
-        n = len(self.server.captures)
-        item = {
-            "id": f"msg_{n}", "type": "message", "role": "assistant", "status": "completed",
-            "content": [{"type": "output_text", "text": "pong", "annotations": []}],
-        }
-        if n in (1, 3):
-            item = {
-                "id": f"function_{n}", "type": "function_call", "name": "tinyrig_ping",
-                "call_id": f"call_{n}", "arguments": '{"value":"probe"}', "status": "completed",
-            }
-        response = {
-            "id": f"resp_{n}", "object": "response", "created_at": 1,
-            "status": "completed", "model": payload["model"], "output": [item],
-            "usage": {
-                "input_tokens": 9, "input_tokens_details": {"cached_tokens": 0},
-                "output_tokens": 2, "output_tokens_details": {"reasoning_tokens": 0},
-                "total_tokens": 11,
-            },
-        }
-        events = [
-            ("response.created", {"response": {**response, "status": "in_progress", "output": []}}),
-            ("response.output_item.added", {"output_index": 0, "item": {**item, "status": "in_progress"}}),
-            ("response.output_item.done", {"output_index": 0, "item": item}),
-            ("response.completed", {"response": response}),
-        ]
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        for name, value in events:
-            data = json.dumps({"type": name, **value})
-            self.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
-
-
 @pytest.mark.skipif(
     not os.environ.get("TINYRIG_NATIVE_PROBE") or shutil.which("codex") is None,
     reason="set TINYRIG_NATIVE_PROBE=1 to run the installed Codex against a local test provider",
 )
-def test_native_prompt_tool_filter_and_resume(tmp_path, monkeypatch):
-    provider = ThreadingHTTPServer(("127.0.0.1", 0), CaptureProvider)
-    provider.captures = []
-    worker = threading.Thread(target=provider.serve_forever, daemon=True)
-    worker.start()
-    render = codex.render_config
+def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider):
+    def ping_reply(n):
+        if n in (1, 3):
+            return {
+                "id": f"function_{n}", "type": "function_call", "name": "tinyrig_ping",
+                "call_id": f"call_{n}", "arguments": '{"value":"probe"}', "status": "completed",
+            }
+        return None
 
-    def isolated_test_config(cwd, seats):
-        port = provider.server_address[1]
-        provider_config = f'''
-[model_providers.probe]
-name = "TinyRig protocol capture"
-base_url = "http://127.0.0.1:{port}"
-wire_api = "responses"
-supports_websockets = false
-requires_openai_auth = false
-request_max_retries = 0
-stream_max_retries = 0
-'''
-        return 'model_provider = "probe"\n' + render(cwd, seats) + provider_config
-
-    monkeypatch.setattr(codex, "render_config", isolated_test_config)
+    native_provider.response_item = ping_reply
     owned = tmp_path / "owned"
     owned.mkdir()
     manager = seat("manager", model="gpt-5.3-codex", write=(owned,))
@@ -170,17 +115,12 @@ stream_max_retries = 0
         assert calls == [(thread_id, "tinyrig_ping", {"value": "probe"}, turn_id)
                          for turn_id in (first, second)]
 
-    try:
-        asyncio.run(run())
-    finally:
-        provider.shutdown()
-        provider.server_close()
-        worker.join(timeout=2)
+    asyncio.run(run())
     assert "thread/status/changed" in listeners["captured"]
     assert "thread/tokenUsage/updated" in listeners["captured"]
-    assert len(provider.captures) == 5
+    assert len(native_provider.captures) == 5
     permission_instructions = []
-    for payload in provider.captures:
+    for payload in native_provider.captures:
         tool_names = {item.get("name", item["type"]) for item in payload["tools"]}
         assert tool_names <= {"tinyrig_ping", "request_user_input"}
         assert "tinyrig_ping" in tool_names

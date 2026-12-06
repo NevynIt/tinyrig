@@ -237,3 +237,89 @@ def test_restart_resumes_exact_thread_and_delivers_waiting_message(demo):
             await restarted.close()
 
     asyncio.run(run())
+
+
+def test_retry_resumes_an_errored_seats_exact_native_thread(demo):
+    from tinyrig.codex import CodexError
+
+    class TimeoutOnce(FakeCodex):
+        failed = False
+
+        async def turn(self, seat, thread, text, *, writable):
+            if not self.failed:
+                self.failed = True
+                raise CodexError("Timed out before the runtime acknowledged the turn")
+            return await super().turn(seat, thread, text, writable=writable)
+
+    project, database = demo
+
+    async def verify():
+        engine = Engine(project, database, now=lambda: 1000)
+        native = TimeoutOnce(engine)
+        await engine.open(native)
+        try:
+            message = await engine.dispatch("inbox.send", {"body": "Hello."})
+            await engine.step()
+            before = await engine.dispatch("seat.status", {"seat": "strategist"})
+            assert before["state"] == "error"
+            assert engine.store.message(message["id"])["state"] == "uncertain"
+            await engine.step()
+            assert not native.active
+            await engine.dispatch("message.retry", {"id": message["id"]})
+            await engine.step()
+            assert native.resumed["strategist"] == before["thread"] == native.active["strategist"].thread
+            await native.complete("strategist", "Received.")
+            assert engine.store.message(message["id"])["state"] == "processed"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_scoped_local_commit_requires_operator_grant_and_started_assignment(demo):
+    project, database = demo
+    repository = project.repository
+    tracked = "integration/label.py"
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.test", "-C", repository, *args],
+            text=True,
+        ).strip()
+
+    git("init", "--quiet", "-b", "main")
+    git("add", ".")
+    git("commit", "--quiet", "-m", "Baseline")
+
+    async def verify():
+        engine = Engine(project, database, now=lambda: 1000)
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            objective = await engine.dispatch("objective.create", {"body": "Update and verify the CLI wiring."})
+            task = await engine.dispatch("task.create", {
+                "objective": objective["id"], "title": "Assemble the CLI", "description": "Update label wiring",
+                "criteria": "Existing integration checks pass", "write_scope": [tracked],
+            })
+            task_id = task["id"]
+            await engine.dispatch("task.assign", {"id": task_id, "seat": "integrator"})
+            await engine.step()
+            assert "tinyrig_git_commit" in native.started["integrator"]
+            with pytest.raises(ValueError, match="started task"):
+                await native.call("integrator", "git.commit", id=task_id, message="Record wiring")
+            await native.call("integrator", "task.start", id=task_id)
+            source = (repository / tracked).read_text()
+            await native.call("integrator", "file.write", path=tracked, content=source + "\n# Scoped assembly change.\n")
+            with pytest.raises(ValueError, match="operator authorization"):
+                await native.call("integrator", "git.commit", id=task_id, message="Record wiring")
+            grant = await engine.dispatch("task.authorize-commit", {"id": task_id})
+            assert grant["scope"] == [tracked] and grant["target"]["head"] == git("rev-parse", "HEAD")
+            result = await native.call("integrator", "git.commit", id=task_id, message="Record verified wiring")
+            assert result["paths"] == [tracked] and result["head"] == git("rev-parse", "HEAD")
+            assert f"TinyRig-Task: {task_id}" in git("log", "-1", "--format=%B")
+            with pytest.raises(ValueError, match="operator authorization"):
+                await native.call("integrator", "git.commit", id=task_id, message="Repeat denied")
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())

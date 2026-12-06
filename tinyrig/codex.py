@@ -10,6 +10,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import __version__
+
 if TYPE_CHECKING:
     from .config import SeatSpec
 
@@ -124,7 +126,7 @@ class CodexRuntime:
         self._reader = asyncio.create_task(self._read())
         try:
             result = await self._call("initialize", {
-                "clientInfo": {"name": "tinyrig", "version": "0.1.0"},
+                "clientInfo": {"name": "tinyrig", "version": __version__},
                 "capabilities": {"experimentalApi": True},
             })
             if result.get("codexHome") != str(self.home):

@@ -9,7 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import files, governor, operations
+from . import files, gitops, governor, operations
 from .codex import CodexError
 from .config import Project, boolean, number
 from .store import Store
@@ -277,7 +277,7 @@ class Engine:
         return self.seat_status(name)
 
     def allowed_delivery(self, message, name, budget):
-        if budget["hard_limit"]:
+        if budget["admission_stopped"]:
             return False
         if message["kind"] == "assignment":
             return budget["discretionary"]
@@ -303,11 +303,11 @@ class Engine:
                 continue
             rotation = self.store.rotation(name)
             if rotation and rotation["phase"] in {"handover", "starting-successor", "successor"}:
-                if rotation["phase"] == "starting-successor" and not budget["hard_limit"]:
+                if rotation["phase"] == "starting-successor" and not budget["admission_stopped"]:
                     busy += await self.start_successor(name, rotation)
                 continue
             if rotation and rotation["phase"] == "pending" and self.safe_to_rotate(name, rotation):
-                if not budget["hard_limit"]:
+                if not budget["admission_stopped"]:
                     busy += await self.request_handover(name)
                 continue
             queued = self.store.queued(name)
@@ -676,6 +676,51 @@ class Engine:
         if rotation and rotation["phase"] != "failed":
             raise ValueError(f"{name} is waiting for a context rotation")
 
+    def commit_task(self, task_id):
+        task = self.tasks.task(self.tasks.get_task(task_id))
+        name = task["owner"]
+        if name not in self.project.seats or "git_commit" not in self.project.seats[name].capabilities:
+            raise ValueError("This task has no assignee with Git commit authority")
+        roots = self.project.seats[name].write
+        scope = self.tasks.scope_paths(task["write_scope"])
+        if not scope or not all(any(path.is_relative_to(root) for root in roots) for path in scope):
+            raise ValueError("A task approved for Git requires an explicit write scope within the assignee's directories")
+        return task
+
+    async def authorize_commit(self, task_id):
+        task = self.commit_task(task_id)
+        if task["status"] not in {"assigned", "started"}:
+            raise ValueError("Authorize a local commit while the task is assigned or started")
+        target = await asyncio.to_thread(gitops.current, self.project.repository)
+        grant = {
+            "id": task["id"], "seat": task["owner"], "scope": task["write_scope"],
+            "target": target, "authorized_at": self.now(),
+        }
+        with self.db:
+            self.store.save_setting(f"git_approval:{task['id']}", grant)
+            self.tasks.record(self.tasks.get_task(task["id"])["seq"], ADMIN, "authorize-commit", self.now(), grant)
+        return grant
+
+    async def commit_scoped(self, actor, args):
+        task = self.commit_task(args["id"])
+        grant_key = f"git_approval:{task['id']}"
+        grant = self.store.setting(grant_key)
+        if actor != task["owner"] or task["status"] != "started":
+            raise ValueError("Only the seat performing this started task can make its scoped commit")
+        if not grant or grant.get("used_commit") or grant["seat"] != actor or grant["scope"] != task["write_scope"]:
+            raise ValueError("One-time operator authorization is required for this local commit")
+        message = args["message"].strip()
+        if not message or len(message.encode("utf-8")) > 1024:
+            raise ValueError("Commit message must be nonempty and at most 1 KiB")
+        result = await asyncio.to_thread(
+            gitops.commit, self.project.repository, grant["scope"], grant["target"],
+            f"{message}\n\nTinyRig-Task: {task['id']}\nTinyRig-Seat: {actor}",
+        )
+        with self.db:
+            self.store.save_setting(grant_key, grant | {"used_commit": result["head"]})
+            self.tasks.record(self.tasks.get_task(task["id"])["seq"], actor, "commit", self.now(), result)
+        return result
+
     async def handle(self, op, args, actor):
         name = args.get("seat")
         if op == "task.assign":
@@ -684,6 +729,8 @@ class Engine:
                 raise ValueError("Assigned seats must be able to report progress")
         if op == "task.reject":
             self.assign_gate(self.tasks.get_task(args.get("id"))["owner"])
+        if op == "task.authorize-commit":
+            return await self.authorize_commit(args.get("id"))
         if op.startswith(("task.", "objective.")):
             if op == "objective.create":
                 args = {"body": self.message_body(args.get("body"))}
@@ -716,6 +763,9 @@ class Engine:
                 message = self.store.message(args.get("id"))
                 if message["state"] not in {"failed", "uncertain"} or message["kind"] == "handover":
                     raise ValueError("Only failed or uncertain regular messages can be retried")
+                recipient = self.seat(message["recipient"])
+                if recipient["state"] == "error" and not recipient["stopped"] and not await self.start(recipient["name"]):
+                    raise ValueError("Resume the recipient's native thread before retrying this delivery")
                 with self.db:
                     self.db.execute("UPDATE messages SET state='queued',thread=NULL,turn=NULL,error=NULL WHERE id=?",
                                     (message["id"],))
@@ -759,5 +809,7 @@ class Engine:
                 return files.read_file(self.project, self.project.seats[actor], args["path"])
             case "file.write":
                 return self.scoped_write(self.project.seats[actor], args)
+            case "git.commit":
+                return await self.commit_scoped(actor, args)
             case _:
                 raise ValueError(f"Unknown operation: {op}")

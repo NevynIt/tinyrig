@@ -1,71 +1,90 @@
-# Configuration and operations
+# TinyRig operator manual
 
-## Architecture
+## Install and try the example
 
-An authenticated loopback Inbox and an owner-only Unix socket call the same TinyRig operations. The async service serializes changes to one SQLite database. It wakes a declared seat when there is admissible work. The native Codex App Server runs on private stdio, executes one turn per seat at a time, and reports completion and usage.
+Run these scripts from a TinyRig checkout on Linux. Use Python 3.11 or later and Codex CLI 0.174.0, the version exercised by the release tests. On Linux, ensure the distro version of `bwrap` is first on the path used by Codex. Use a host or SSH session with working user and network namespaces for native shell roles. [Codex Linux sandbox prerequisites](https://learn.chatgpt.com/docs/sandboxing#prerequisites)
 
-| Source | Owns |
+| Command | Use |
 | --- | --- |
-| `factory.toml` | Professions, base instructions, selected procedures, capability ceilings, and default policies |
-| `project.toml` | Project constraints, directory layout, seat instances, and permitted overrides |
-| `project.db` | Approved objectives, tasks, messages, runtime state, context generations, and operator settings |
-| Private native Codex home | Native login, generated configuration, and conversation history |
+| `./scripts/setup` | Install or update this checkout in a dedicated external virtual environment |
+| `./scripts/setup --test` | Include automated test dependencies |
+| `./scripts/demo` | Copy and validate the sample in your private data directory |
+| `./scripts/demo --login --start` | Sign in to the sample's native Codex home and start it in the foreground |
+| `./scripts/demo PATH --start` | Use a separate demo checkout with its own runtime state |
+| `./scripts/service --factory PATH --project PATH --login --start` | Configure a persistent user service for an existing project |
 
-## Configuration reference
+Use `--venv PATH` or `TINYRIG_VENV` to select the same custom environment across scripts. The default executable directory is `~/.local/share/tinyrig/venv/bin` unless `XDG_DATA_HOME` is set. Add it to your terminal PATH or use the printed executable path.
 
-Both TOML files use `schema_version = 1`. Copy the shipped [factory](../factory.toml) and [example project](../examples/two-modules/project.toml).
+The foreground demo prints its Inbox address and state directory. Use `operator` and the password supplied at startup. An empty password starts a terminal-only instance. The [Label Line walkthrough](../examples/two-modules/README.md) includes an objective to authorize and the outputs to verify. Closing or refreshing Inbox has no effect on server work. Use the persistent user service for work that should continue after the terminal closes.
 
-| Table | Fields |
+## Bring a project
+
+1. Copy the [example project](../examples/two-modules/project.toml) into your project or operator configuration directory.
+2. Select a [factory](../factory.toml). The names and versions in the project must match it.
+3. Create and bind the actual directories. Give each writing seat disjoint ownership. A read scope can include other seats' output when that profession needs it.
+4. Run `tinyrig validate --factory PATH --project PATH`. Start through `scripts/service` or `tinyrig start` with the same options.
+5. Check role prompts and permissions with `tinyrig --state-dir PATH inspect SEAT`. Configure models and narrower seat grants in TOML. Validate and restart after changes. Rotate a seat to update the native tool catalogue on an existing conversation.
+
+| Configuration | Contents |
 | --- | --- |
-| Factory `[factory]` | `name`, `version` |
-| Factory `[common]` and `[fragments]` | Shared `culture` and `protocol`, plus named instruction strings |
-| Factory `[skills.NAME]` | `description`, `instructions` |
-| Factory `[templates.NAME]` | `base_prompt`, optional `parameters`, `fragments`, `skills`, `capabilities`, `read`, `write`, `web_search`, `model`, `models` (allowed overrides), `effort`, `max_effort` |
-| Project `[project]` | `name`, pinned `factory` and `factory_version`, `repository` relative to the project file or absolute, `instructions`, optional `inbox_seat` and `manager_seat` |
-| Project `[paths]` | Named repository-relative directories |
-| Project `[seats.NAME]` | `template`, its required parameter values, optional `instructions` and narrower grants, skills, capabilities, model, or effort |
-| Both `[watchdog]` | `enabled`, `interval_minutes` |
-| Both `[context]` | `warning_threshold`, `rotation_threshold`, `checkpoint_threshold` as fractions |
-| Both `[budget]` | `enabled`, `pacing = "linear"`, `remaining_at_reset`, `tolerance` as percentages, `max_concurrent`, `auto_redeem_reset = false` |
-| Both `[tasks]` | `max_active_per_seat`, `require_acceptance = true` |
+| Both `schema_version` | Set to `1` |
+| Factory `[factory]`, `[common]`, `[fragments]` | Identity and version, shared culture and protocol, named instruction text |
+| Factory `[skills.NAME]` | Description and on-demand instructions |
+| Factory `[templates.NAME]` | Base prompt, parameters, fragments, skills, capabilities, read/write roots, model and allowed overrides, effort and maximum effort, hosted search |
+| Project `[project]` | Name, pinned factory name/version, repository path, project instructions, Inbox seat, Project Manager seat |
+| Project `[paths]`, `[seats.NAME]` | Named repository-relative directories. Each seat selects its template, supplies its required parameters, and may narrow grants and add its own instructions |
+| Both `[watchdog]` | `enabled`, `interval_minutes`. The default interval is 30 minutes |
+| Both `[context]` | `warning_threshold`, `rotation_threshold`, `checkpoint_threshold` as occupancy fractions |
+| Both `[budget]` | `enabled`, `pacing`, `remaining_at_reset`, `tolerance`, `max_concurrent`, `minimum_remaining`, `auto_redeem_reset` |
+| Both `[tasks]` | `max_active_per_seat`, `require_acceptance` |
 
-Use `${name}` to substitute a path binding or required seat parameter in templates and instructions. Create owned directories before validation. Writable directories must belong to one seat. The Project Manager is the sole seat with task-management authority. The operator can perform all administrative operations. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, and `web_search`.
+Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, and `git_commit`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
 
-Run `tinyrig validate` after edits, then restart the service. Inherited Codex tools, project instructions, hooks, and plugin integrations are disabled. `inspect` shows effective seat settings and allowed tools. Role tools stored in an existing native generation update after `tinyrig context rotate SEAT`. The service checks current capability permissions on every tool call, including calls from an older generation's tool list.
+### Inspect every prompt layer
 
-The scoped UTF-8 file tools enforce seat ownership and started-task scope. A shell-capable role uses the native named sandbox with network off. Its writable profile is selected only when an authorized assignment covers its full writable scope. For a narrower assignment, use the scoped text tool for edits and the read-only shell for checks. Assign Builder the whole configured output directory when it needs to generate artifacts. The Researcher may use hosted search. Publishing Git changes is an operator action.
+`tinyrig inspect SEAT` returns the assembled replacement base prompt and each ordered layer with its source. Add `--factory PATH --project PATH` to compile the same information offline. Role prompt, factory culture and protocol, selected fragments, project instructions, seat instructions, logical identity and file boundaries, and TinyRig's routing protocol are shown separately. Selected skills have their own instructions and load on demand. The native tool list, sandbox, model and effort are independent controls. Incoming messages, approved task details, and a structured handover, when applicable, are added at runtime.
 
-## Persistent service and private Inbox
+The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
 
-Use a dedicated non-root Linux account with a supported Codex sandbox. Give the service a private state directory outside the product repository. Start and stop it through systemd.
+## Assign and verify work
 
-1. Install TinyRig into `~/.local/share/tinyrig/venv`. Install or locate `codex` on the service PATH. Set an absolute `--codex` executable in the unit if needed.
-2. Place the TOML files under `~/.config/tinyrig/`. Set the project's `repository` to the product checkout. Run `CODEX_HOME="$HOME/.local/state/tinyrig/codex" codex login --device-auth`.
-3. Put `TINYRIG_INBOX_PASSWORD=…` in `~/.config/tinyrig/service.env` and restrict the file to mode `0600`. The password enables the Inbox on port 8765. Omit it for a terminal-only service.
-4. Copy [tinyrig.service](../packaging/tinyrig.service) to `~/.config/systemd/user/`. Run `systemctl --user daemon-reload` and `systemctl --user enable --now tinyrig`. Enable systemd user lingering on the development host to keep the service running after logout. Check logs with `journalctl --user -u tinyrig`.
+Send a question through Inbox for discussion. Check **Authorize work described in this message** when the wording is ready to turn into a project objective. The service records the approval, and the Strategist routes the objective ID to the Project Manager. The Project Manager breaks it into dependent tasks, assigns each owner, and accepts verified submissions. A finished Codex turn does not complete its task.
 
-For private access from a Tailscale computer or phone, run `tailscale serve --bg http://127.0.0.1:8765` on the host. Open its private HTTPS URL and sign in as `operator`. An SSH tunnel also works. [Tailscale Serve documentation](https://tailscale.com/kb/1312/serve)
-
-## Operating and recovering
-
-The terminal uses the private state directory and accepts `--state-dir` or `TINYRIG_STATE_DIR`. The default is `$XDG_STATE_HOME/tinyrig`, or `~/.local/state/tinyrig` when `XDG_STATE_HOME` is unset. Run `tinyrig COMMAND --help` for command arguments. For terminal-only approvals, run `tinyrig objective authorize "Approved scope"` and send the returned objective ID to the Strategist with `tinyrig seat send strategist "Approved objective O001"`.
-
-| Operation | Behaviour |
+| Action | Command |
 | --- | --- |
-| `seat start/stop/resume SEAT` | Create the first native session, stop delivery, or resume the same ID |
-| `message list SEAT` | Inspect recent routing receipts, including failed or uncertain turns |
-| `message retry ID` | Explicitly retry after checking the effects of the prior delivery |
-| `watchdog status` | Show the default 30-minute timer and its last Project Manager reminder |
-| `budget status` | Inspect reset windows, pacing, reserve, and hard limits |
-| `budget pause`, `budget resume`, `budget resume --override` | Pause work, restore normal pacing, or deliberately admit discretionary work with unknown or ahead-of-pace telemetry. A known provider limit still blocks admission |
-| `context status/history/rotate` | Inspect usage, generations, and safe rotation. Use `rotate SEAT --checkpoint` for an explicitly agreed stalled assignment |
+| Show seats and current activity | `tinyrig status` |
+| Record a CLI approval | `tinyrig objective authorize "Approved scope"`, then send its ID with `tinyrig seat send strategist "Approved objective O001"` |
+| Inspect dependency, owner and evidence | `tinyrig task list` and `tinyrig task show T001` |
+| Grant a local integration commit | `tinyrig task authorize-commit T001` |
+| Check delivery and retry | `tinyrig message list SEAT` and `tinyrig message retry ID` after reviewing the prior attempt |
+| Pause or resume delivery to a seat | `tinyrig seat stop SEAT` or `tinyrig seat resume SEAT` |
 
-A running turn can outlive a closed browser. After a server crash, TinyRig resumes existing thread IDs. Deliveries without a known completion are marked uncertain. Task completion still requires verification and acceptance. Keep the private state directory and native Codex home together in backups.
+Set `TINYRIG_STATE_DIR` or pass `--state-dir PATH` before any command that talks to a running instance. Without a script-specific path the default is `$XDG_STATE_HOME/tinyrig`, or `~/.local/state/tinyrig` when unset. Commands emit JSON. Use `tinyrig COMMAND --help` for inputs.
 
-For native terminal history, first stop TinyRig, then use `CODEX_HOME=STATE_DIR/codex codex resume THREAD_ID` over SSH under the service account. Inspect the history without submitting a turn, close the native client, then restart TinyRig. TinyRig keeps its App Server private because native clients with direct control can start turns outside its routing and permission checks. Desktop attachment to the exact managed threads has not been validated. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
+Local commit authorization binds one scoped, assigned task to the current branch and HEAD. The assigned seat can commit previously tracked regular files under that scope while the task is started. TinyRig keeps unrelated staging, refuses staging inside the approved scope, and records the commit in task history. The operator adds new files and pushes accepted changes. If an interrupted commit leaves an index lock, check the logged commit and inspect Git state before clearing the lock or granting another attempt.
 
-## Release limits
+Scoped text writes require a started assignment and remain within its write scope. The native shell uses a named Codex sandbox with network off. Its writable profile is selected when an authorized assignment covers its whole writable scope. For a narrower assignment, use the scoped text tool for edits and the read-only shell for verification. A separate hosted search grant can apply to the Researcher.
 
-- A Linux host must support Codex's sandbox to run Builder and other native shell checks. The development host rejected user/network namespace creation, and native shell execution failed closed there. Scoped file operations use their own checked path and task permissions.
-- Task priorities are for Project Manager scheduling. TinyRig admits queued work using reported allowance windows, a concurrency cap, and essential-message priority. Shared account activity can change those windows at any time.
-- TinyRig retains ambiguous deliveries for explicit review. Restart or rotation can require operator intervention when the native runtime stops during a turn.
+## Host the service privately
+
+`scripts/service` prepares a user unit and retains existing operator settings. It prints the state directory and unit name. Add `--name NAME` and `--inbox-port PORT` for a second instance, and `--login` for first-time native login. `--start` enables and starts the named unit. Use `systemctl --user status NAME` or `journalctl --user -u NAME` to diagnose startup. Enable systemd user lingering on the development host if the service should stay up after logout. A [plain unit example](../packaging/tinyrig.service) is also available.
+
+Keep the Inbox on loopback. For access from a phone or another computer on your private network, forward the port through SSH or run `tailscale serve --bg http://127.0.0.1:8765` on the host. Open its private HTTPS URL and sign in as `operator`. [Tailscale Serve documentation](https://tailscale.com/kb/1312/serve)
+
+Use a private state directory outside the project repository. Back up the project database and native Codex home together. The database holds seats, tasks, messages, handovers, and settings. The native home holds login and conversation history. The TOML files remain authoritative for definitions.
+
+## Recover and manage resources
+
+- **Watchdog.** `tinyrig watchdog status` shows the interval and last reminder. Outstanding tasks can prompt the Project Manager to check a dormant owner. A quiet team with nothing actionable stays idle.
+- **Budget.** `tinyrig budget status` reports allowance, window reset, pace, and reserve. `budget pause` holds discretionary work, `budget resume` restores pacing, and `budget resume --override` deliberately bypasses pacing. The optional `minimum_remaining` guard holds all new turns at or below its percentage in any current window and when fresh allowance data is unavailable. It also applies during an override. Give it headroom for unfinished turns and other apps sharing the account.
+- **Context.** `tinyrig context status` shows current occupancy and pending rotations. `context rotate SEAT` uses the next safe assignment boundary. At an agreed stalled checkpoint use `--checkpoint`. Messages stay with the seat. `context history SEAT` shows generations and the handover.
+- **Restart.** The server resumes the same native thread IDs. Deliveries without known completion become uncertain. Review effects before retrying. An active native turn blocks retry until it can safely resume. Work never becomes accepted solely because a turn disappeared.
+- **Native history.** Stop the service and run `CODEX_HOME=STATE_DIR/codex codex resume THREAD_ID` over SSH under the service account. Inspect the history without submitting a turn, close the client, then restart TinyRig. The managed App Server uses private stdio. Direct desktop attachment to these exact managed threads remains unverified. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
+
+## Verify
+
+Use `./scripts/setup --test` once. `./scripts/check` runs the deterministic suite and example tests. From a host with distro `bwrap`, `./scripts/check --native` also drives the actual App Server, checks the model request and named profiles, and tests native shell file and network boundaries with a local test provider.
+
+For an authenticated smoke, add `--live-auth PATH/TO/auth.json --minimum-remaining 52` to the check command. It uses a disposable repo and copies the native login temporarily into a private Codex home. Use the Label Line objective for a longer native acceptance run. Check host and bench firmware results separately on embedded projects.
+
+[Acceptance evidence](acceptance.md)

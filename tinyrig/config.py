@@ -12,7 +12,7 @@ from typing import Any
 
 CAPABILITIES = frozenset({
     "message", "task_read", "task_report", "task_manage",
-    "file_read", "file_write", "build", "web_search",
+    "file_read", "file_write", "build", "web_search", "git_commit",
 })
 PROTECTED = frozenset({".git", ".codex", ".agents", ".aws", ".tinyrig"})
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
@@ -44,6 +44,12 @@ class Skill:
 
 
 @dataclass(frozen=True)
+class PromptLayer:
+    source: str
+    text: str
+
+
+@dataclass(frozen=True)
 class SeatSpec:
     name: str
     template: str
@@ -56,6 +62,7 @@ class SeatSpec:
     model: str | None = None
     effort: str = "low"
     parameters: dict[str, str] = field(default_factory=dict)
+    prompt_layers: tuple[PromptLayer, ...] = ()
 
     @property
     def shell(self) -> bool:
@@ -83,6 +90,7 @@ class BudgetPolicy:
     tolerance: float = 4
     max_concurrent: int = 3
     auto_redeem_reset: bool = False
+    minimum_remaining: float = 0
 
 
 @dataclass(frozen=True)
@@ -108,7 +116,13 @@ class Project:
             "template": seat.template,
             "parameters": seat.parameters,
             "base_prompt": seat.prompt,
-            "skills": [{"name": s.name, "description": s.description} for s in seat.skills],
+            "prompt_layers": [vars(layer) for layer in seat.prompt_layers],
+            "skills": [vars(skill) for skill in seat.skills],
+            "runtime_context": [
+                "Native Codex tool catalogue and sandbox context",
+                "TinyRig message envelope with authenticated sender, delivery kind, and related task ID",
+                "Approved scope, assignment, or compact structured handover when relevant to the turn",
+            ],
             "capabilities": sorted(seat.capabilities),
             "permissions": {
                 "read": [str(path) for path in seat.read],
@@ -275,25 +289,25 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
     if not set(fragment_names) <= fragments.keys():
         raise ValueError(f"{label}: unknown instruction fragment")
     instructions = [
-        string(template.get("base_prompt"), f"template {template_name}.base_prompt"),
-        string(common.get("culture", ""), "common.culture", empty=True),
-        string(common.get("protocol", ""), "common.protocol", empty=True),
-        *(fragments[key] for key in fragment_names),
-        string(project.get("instructions", ""), "project.instructions", empty=True),
-        string(instance.get("instructions", ""), f"{label}.instructions", empty=True),
+        (f"factory.templates.{template_name}.base_prompt", string(template.get("base_prompt"), f"template {template_name}.base_prompt")),
+        ("factory.common.culture", string(common.get("culture", ""), "common.culture", empty=True)),
+        ("factory.common.protocol", string(common.get("protocol", ""), "common.protocol", empty=True)),
+        *((f"factory.fragments.{key}", fragments[key]) for key in fragment_names),
+        ("project.project.instructions", string(project.get("instructions", ""), "project.instructions", empty=True)),
+        (f"project.seats.{name}.instructions", string(instance.get("instructions", ""), f"{label}.instructions", empty=True)),
     ]
     writable = ", ".join(str(path) for path in grants["write"]) or "none"
     readable = ", ".join(str(path) for path in dict.fromkeys(grants["read"] + grants["write"])) or "none"
-    prompt = [
-        *(substitute(value, bindings, label) for value in instructions if value),
-        f"Your logical seat is {name}. Project repository: {repository}.",
-        f"Readable directories: {readable}. Writable directories: {writable}.",
-        PROTOCOL,
-    ]
+    layers = (
+        *(PromptLayer(source, substitute(value, bindings, label)) for source, value in instructions if value),
+        PromptLayer("tinyrig.seat_identity", f"Your logical seat is {name}. Project repository: {repository}."),
+        PromptLayer("tinyrig.file_permissions", f"Readable directories: {readable}. Writable directories: {writable}."),
+        PromptLayer("tinyrig.routing_protocol", PROTOCOL),
+    )
     return SeatSpec(
-        name, template_name, "\n\n".join(prompt),
+        name, template_name, "\n\n".join(layer.text for layer in layers),
         tuple(skills[key] for key in dict.fromkeys(take_skills)), capabilities,
-        grants["read"], grants["write"], use_web, model, effort, parameters,
+        grants["read"], grants["write"], use_web, model, effort, parameters, layers,
     )
 
 
@@ -391,6 +405,7 @@ def load(factory_path: Path, project_path: Path) -> Project:
         BudgetPolicy(enabled=boolean(budget["enabled"], "budget.enabled"),
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
                      tolerance=number(budget["tolerance"], "budget.tolerance", 0, 25),
-                     max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16)),
+                     max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16),
+                     minimum_remaining=number(budget["minimum_remaining"], "budget.minimum_remaining", 0, 100)),
         integer(tasks["max_active_per_seat"], "tasks.max_active_per_seat", 1, 8),
     )

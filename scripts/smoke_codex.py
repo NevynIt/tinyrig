@@ -31,13 +31,13 @@ async def wait_for(description, check):
         return value
 
 
-async def run(root, auth_from, executable):
+async def run(root, auth_from, executable, minimum_remaining):
     repo = root / "example"
     shutil.copytree(ROOT / "examples/two-modules", repo)
     # Reduce reasoning for the smoke and keep result notifications passive.
     project = load(ROOT / "factory.toml", repo / "project.toml")
     manager = project.seats["project_manager"]
-    project = replace(project, seats=project.seats | {
+    project = replace(project, budget=replace(project.budget, minimum_remaining=minimum_remaining), seats=project.seats | {
         "project_manager": replace(manager, effort="low", prompt=manager.prompt +
             "\n\nThis is an isolated smoke test. The operator manages the backlog. "
             "Read result messages and acknowledge briefly without advancing work."),
@@ -74,13 +74,15 @@ async def run(root, auth_from, executable):
     pump = asyncio.create_task(engine.run())
     password = secrets.token_urlsafe(24)
     inbox = None
-    await engine.dispatch("budget.resume", {"override": True})
-    observed_allowance = engine.budget()
-    if observed_allowance["telemetry"] != "available":
-        print("Account allowance unavailable:", observed_allowance.get("telemetry_error"), flush=True)
-    else:
-        print("Account allowance and reset time received", flush=True)
     try:
+        await engine.dispatch("budget.resume", {"override": True})
+        observed_allowance = engine.budget()
+        if observed_allowance["admission_stopped"]:
+            raise RuntimeError(f"Live smoke could not start: {observed_allowance['reason']}")
+        if observed_allowance["telemetry"] != "available":
+            print("Account allowance unavailable:", observed_allowance.get("telemetry_error"), flush=True)
+        else:
+            print("Account allowance and reset time received", flush=True)
         inbox = await start_inbox(project.name, 0, password, engine.dispatch)
         origin = f"http://127.0.0.1:{inbox.addresses[0][1]}"
         auth = base64.b64encode(f"operator:{password}".encode()).decode()
@@ -174,9 +176,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--auth-from", required=True, type=Path, help="existing Codex auth.json; copied to a temporary Codex home")
     parser.add_argument("--codex", default="codex")
+    parser.add_argument("--minimum-remaining", type=float, default=0)
     options = parser.parse_args()
+    if not 0 <= options.minimum_remaining <= 100:
+        parser.error("--minimum-remaining must be between 0 and 100")
     with tempfile.TemporaryDirectory(prefix="tinyrig-smoke-") as directory:
-        asyncio.run(run(Path(directory), options.auth_from, options.codex))
+        asyncio.run(run(Path(directory), options.auth_from, options.codex, options.minimum_remaining))
 
 
 if __name__ == "__main__":

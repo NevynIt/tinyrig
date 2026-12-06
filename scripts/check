@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Run the release tests with optional native and authenticated Codex checks."""
+
+import argparse
+import os
+import subprocess
+from pathlib import Path
+
+from _quickstart import ROOT, venv_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--venv", type=Path, help="TinyRig virtual environment")
+    parser.add_argument("--native", action="store_true", help="Enable account-free native protocol and sandbox checks")
+    parser.add_argument("--live-auth", type=Path, help="Run the real smoke using this existing native auth.json")
+    parser.add_argument("--minimum-remaining", type=float, default=0, help="Reserve this percentage for the live smoke")
+    options = parser.parse_args()
+    python = venv_path(options.venv) / "bin/python"
+    if not python.is_file():
+        raise ValueError(f"TinyRig environment missing at {python.parent.parent}. Run scripts/setup --test.")
+    if not 0 <= options.minimum_remaining <= 100:
+        raise ValueError("The live reserve must be between 0 and 100")
+    env = os.environ.copy()
+    if options.native:
+        env["TINYRIG_NATIVE_PROBE"] = "1"
+    subprocess.run([python, "-m", "pytest", "-q"], cwd=ROOT, env=env, check=True)
+    subprocess.run(
+        [python, "-B", "-m", "unittest", "discover", "-s", "tests"],
+        cwd=ROOT / "examples/two-modules", check=True,
+    )
+    if options.live_auth is not None:
+        subprocess.run(
+            [python, ROOT / "scripts/smoke_codex.py", "--auth-from", options.live_auth.expanduser().resolve(),
+             "--minimum-remaining", str(options.minimum_remaining)],
+            cwd=ROOT, check=True,
+        )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"check: {error}") from None

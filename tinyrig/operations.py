@@ -51,6 +51,8 @@ OPERATIONS = {
                   {"path": TEXT}, {}),
     "file.write": ("file_write", "Write a UTF-8 repository file in your owned scope for a started assignment.",
                    {"path": TEXT, "content": TEXT}, {}),
+    "git.commit": ("git_commit", "Commit tracked files in your started task's scoped paths after explicit operator approval.",
+                   {"id": TEXT, "message": TEXT}, {}),
     "skill.read": (None, "Read an on-demand procedure selected for your own role.",
                    {"name": TEXT}, {}),
 }
