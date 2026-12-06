@@ -1,0 +1,239 @@
+import asyncio
+import shutil
+import subprocess
+import sys
+from itertools import count
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tinyrig.config import load
+from tinyrig.engine import Engine
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NORMALIZER = "modules/normalizer/normalizer.py"
+FORMATTER = "modules/formatter/formatter.py"
+
+
+class FakeCodex:
+    def __init__(self, engine, persisted=None):
+        self.engine = engine
+        self.persisted = persisted or SimpleNamespace(threads={}, turn_ids=count(1))
+        self.active = {}
+        self.started = {}
+        self.resumed = {}
+
+    async def open(self):
+        pass
+
+    async def close(self):
+        self.active.clear()
+
+    async def limits(self):
+        return {"ordinaryUsageAllowed": True, "rateLimits": {"primary": {
+            "windowDurationMins": 100, "resetsAt": 4000, "usedPercent": 1,
+        }}}
+
+    async def start(self, seat, tools, generation):
+        thread = f"{seat.name}-{generation}"
+        assert thread not in self.persisted.threads
+        self.started[seat.name] = {tool["name"] for tool in tools}
+        self.persisted.threads[thread] = seat.name
+        return thread
+
+    async def resume(self, seat, thread):
+        assert self.persisted.threads[thread] == seat.name
+        self.resumed[seat.name] = thread
+        return "idle"
+
+    async def turn(self, seat, thread, text, *, writable):
+        assert self.persisted.threads[thread] == seat.name
+        assert seat.name not in self.active
+        turn = f"turn-{next(self.persisted.turn_ids)}"
+        self.active[seat.name] = SimpleNamespace(thread=thread, turn=turn, text=text, writable=writable)
+        return turn
+
+    async def call(self, seat, op, /, **args):
+        active = self.active[seat]
+        return await self.engine.tool(active.thread, "tinyrig_" + op.replace(".", "_"), args, active.turn)
+
+    async def complete(self, seat, answer=None):
+        active = self.active.pop(seat)
+        if answer:
+            self.engine.emit("item/completed", {
+                "threadId": active.thread, "turnId": active.turn,
+                "item": {"type": "agentMessage", "phase": "final_answer", "text": answer},
+            })
+        self.engine.emit("turn/completed", {
+            "threadId": active.thread, "turn": {"id": active.turn, "status": "completed"},
+        })
+        await self.engine.step()
+
+
+@pytest.fixture
+def demo(tmp_path):
+    repository = tmp_path / "demo"
+    shutil.copytree(ROOT / "examples" / "two-modules", repository)
+    return load(ROOT / "factory.toml", repository / "project.toml"), tmp_path / "project.db"
+
+
+def label(project, text):
+    return subprocess.check_output(
+        [sys.executable, "-B", "-m", "integration.label", text], cwd=project.repository, text=True,
+    ).strip()
+
+
+def test_inbox_objective_to_verified_results(demo):
+    project, database = demo
+
+    async def run():
+        engine = Engine(project, database, now=lambda: 1000)
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            assert not native.started
+            conversation = await engine.dispatch("inbox.send", {"body": "Can we change the label style?"})
+            assert conversation["state"] == "queued"
+            await engine.step()
+            assert list(native.active) == ["strategist"]
+            assert await native.call("strategist", "objective.list") == []
+            assert "tinyrig_file_write" not in native.started["strategist"]
+            await native.complete("strategist", "Please explicitly approve the desired output.")
+            assert not native.active
+
+            approval = await engine.dispatch("inbox.send", {
+                "body": "Casefold the label text and render it in parentheses.", "authorize": True,
+            })
+            objective = approval["objective"]
+            await engine.step()
+            assert f"Approved work {objective}" in native.active["strategist"].text
+            with pytest.raises(ValueError, match="unavailable"):
+                await native.call("strategist", "task.create", objective=objective)
+            with pytest.raises(ValueError, match="unexpected or missing arguments"):
+                await native.call("strategist", "message.send", recipient="project_manager", body="Scope",
+                                  sender="human")
+            await native.call("strategist", "message.send", recipient="project_manager",
+                              body=f"Approved objective {objective}. Coordinate both modules.")
+            await native.complete("strategist", "Work is approved and has been relayed.")
+
+            normalizing = await native.call("project_manager", "task.create", objective=objective,
+                                           title="Casefold label text", description="Casefold normalized text",
+                                           criteria="Mixed case becomes lowercase", write_scope=[NORMALIZER])
+            normalizer_id = normalizing["id"]
+            formatting = await native.call("project_manager", "task.create", objective=objective,
+                                           title="Change label delimiters", description="Use parentheses",
+                                           criteria="Output is wrapped in parentheses", dependencies=[normalizer_id],
+                                           write_scope=[FORMATTER])
+            formatter_id = formatting["id"]
+            with pytest.raises(ValueError, match="dependencies"):
+                await native.call("project_manager", "task.assign", id=formatter_id, seat="formatter")
+            await native.call("project_manager", "task.assign", id=normalizer_id, seat="normalizer")
+            await native.complete("project_manager")
+            assert f"Related task: {normalizer_id}" in native.active["normalizer"].text
+
+            normalized = "def normalize(text: str) -> str:\n    return text.strip().casefold()\n"
+            with pytest.raises(ValueError, match="started task"):
+                await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
+            with pytest.raises(ValueError, match="outside this seat"):
+                await native.call("normalizer", "file.read", path=FORMATTER)
+            turn = native.active["normalizer"]
+            with pytest.raises(ValueError, match="calling seat and turn"):
+                await engine.tool(turn.thread, "tinyrig_task_start", {"id": normalizer_id}, "other-turn")
+            await native.call("normalizer", "task.start", id=normalizer_id)
+            with pytest.raises(ValueError, match="outside this seat"):
+                await native.call("normalizer", "file.write", path=FORMATTER, content=normalized)
+            await native.call("normalizer", "task.stall", id=normalizer_id, reason="Need blank-input decision")
+            with pytest.raises(ValueError, match="started task"):
+                await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
+            await native.complete("normalizer")
+
+            stalled = await native.call("project_manager", "task.show", id=normalizer_id)
+            assert stalled["status"] == "stalled"
+            await native.call("project_manager", "message.send", recipient="normalizer",
+                              task_id=normalizer_id, body="Keep empty normalized text empty.")
+            await native.complete("project_manager")
+            assert not native.active["normalizer"].writable
+            await native.call("normalizer", "task.resume", id=normalizer_id)
+            await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
+            assert label(project, "  MiXeD  ") == "[mixed]"
+            await native.call("normalizer", "task.submit", id=normalizer_id,
+                              evidence="The label command returned [mixed] for mixed case input.")
+            await native.complete("normalizer")
+
+            submission = await native.call("project_manager", "task.show", id=normalizer_id)
+            assert submission["status"] == "submitted"
+            assert "[mixed]" in submission["evidence"]
+            await native.call("project_manager", "task.accept", id=normalizer_id)
+            await native.call("project_manager", "task.assign", id=formatter_id, seat="formatter")
+            await native.complete("project_manager")
+
+            await native.call("formatter", "task.start", id=formatter_id)
+            await native.call("formatter", "file.write", path=FORMATTER,
+                              content='def format_label(text: str) -> str:\n    return f"({text})"\n')
+            assert label(project, "  MiXeD  ") == "(mixed)"
+            assert label(project, "  ") == "()"
+            await native.call("formatter", "task.submit", id=formatter_id,
+                              evidence="The command produced (mixed) and () for mixed case and blank input.")
+            await native.complete("formatter")
+            accepted = await native.call("project_manager", "task.accept", id=formatter_id)
+            assert accepted["status"] == "completed"
+            await native.call("project_manager", "message.send", recipient="strategist",
+                              body="Both tasks accepted. Outputs (mixed) and () were verified.")
+            await native.complete("project_manager")
+
+            report = "Both label changes passed verification. The command renders `(mixed)` for mixed case input."
+            await native.call("strategist", "message.send", recipient="human", body=report)
+            await native.complete("strategist")
+            history = await engine.dispatch("inbox.history", {})
+            assert [(msg["sender"], msg["state"]) for msg in history] == [
+                ("human", "processed"), ("strategist", "processed"),
+                ("human", "processed"), ("strategist", "processed"), ("strategist", "processed"),
+            ]
+            assert history[-1]["body"] == report
+            assert not native.active
+            assert set(native.started) == {"strategist", "project_manager", "normalizer", "formatter"}
+        finally:
+            await engine.close()
+
+    asyncio.run(run())
+
+
+def test_restart_resumes_exact_thread_and_delivers_waiting_message(demo):
+    project, database = demo
+
+    async def run():
+        engine = Engine(project, database, now=lambda: 1000)
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            prior = await engine.dispatch("inbox.send", {"body": "An in-flight question", "authorize": True})
+            await engine.step()
+            thread = native.active["strategist"].thread
+            waiting = await engine.dispatch("inbox.send", {"body": "A waiting question"})
+            await engine.step()
+            assert engine.store.message(prior["id"])["state"] == "delivered"
+            assert engine.store.message(waiting["id"])["state"] == "queued"
+        finally:
+            await engine.close()
+
+        restarted = Engine(project, database, now=lambda: 1001)
+        resumed = FakeCodex(restarted, native.persisted)
+        await restarted.open(resumed)
+        try:
+            assert resumed.resumed == {"strategist": thread}
+            assert not resumed.started
+            assert (await restarted.dispatch("objective.list", {}))[0]["id"] == prior["objective"]
+            assert restarted.store.message(prior["id"])["state"] == "uncertain"
+            await restarted.step()
+            assert resumed.active["strategist"].thread == thread
+            assert "A waiting question" in resumed.active["strategist"].text
+            await resumed.complete("strategist", "A saved answer")
+            history = await restarted.dispatch("inbox.history", {})
+            assert [message["state"] for message in history] == ["uncertain", "processed", "processed"]
+            assert history[-1]["body"] == "A saved answer"
+        finally:
+            await restarted.close()
+
+    asyncio.run(run())

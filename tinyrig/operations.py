@@ -1,0 +1,103 @@
+"""Role allowlists and the App Server's typed TinyRig operation catalogue."""
+
+from .config import SeatSpec
+
+TEXT = {"type": "string"}
+INT = {"type": "integer"}
+TEXTS = {"type": "array", "items": TEXT}
+HANDOVER_FIELDS = (
+    "responsibilities", "decisions", "knowledge", "lessons", "open_tasks",
+    "questions", "references", "next_action",
+)
+
+# Capability, description, required arguments, optional arguments.
+OPERATIONS = {
+    "message.send": ("message", "Send a message to a logical TinyRig seat or the human. The runtime supplies your sender identity.",
+                     {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
+    "seat.list": ("message", "List declared logical seats to find the appropriate recipient.",
+                  {}, {}),
+    "objective.list": ("task_read", "List the human's explicitly approved objective IDs and scope.",
+                       {}, {}),
+    "task.list": ("task_read", "Read the authorized task backlog and its states.",
+                  {}, {"status": TEXT, "seat": TEXT}),
+    "task.show": ("task_read", "Read a task, its acceptance criteria, evidence, and history.",
+                  {"id": TEXT}, {}),
+    "task.create": ("task_manage", "Create a bounded task under an existing approved human objective.",
+                    {"title": TEXT, "description": TEXT, "criteria": TEXT, "objective": TEXT},
+                    {"priority": INT, "dependencies": TEXTS, "write_scope": TEXTS}),
+    "task.prioritize": ("task_manage", "Set an authorized task's priority.",
+                        {"id": TEXT, "priority": INT}, {}),
+    "task.assign": ("task_manage", "Assign an authorized and ready task to its declared owner. TinyRig delivers the assignment.",
+                    {"id": TEXT, "seat": TEXT}, {}),
+    "task.accept": ("task_manage", "Accept submitted work after checking its evidence and criteria.",
+                    {"id": TEXT}, {"reason": TEXT}),
+    "task.reject": ("task_manage", "Return submitted work to its owner with precise rework feedback.",
+                    {"id": TEXT, "reason": TEXT}, {}),
+    "task.start": ("task_report", "Report that you started your assigned task.",
+                   {"id": TEXT}, {}),
+    "task.stall": ("task_report", "Report a concrete blocker for your started task.",
+                   {"id": TEXT, "reason": TEXT}, {}),
+    "task.resume": ("task_report", "Resume a stalled assignment after its blocker is resolved.",
+                    {"id": TEXT}, {}),
+    "task.submit": ("task_report", "Submit your work with verification evidence for the Project Manager.",
+                    {"id": TEXT, "evidence": TEXT}, {}),
+    "budget.status": ("task_manage", "Read account pacing and discretionary work availability.",
+                      {}, {}),
+    "context.status": ("task_manage", "Inspect seat context and waiting rotations.",
+                       {}, {}),
+    "context.handover": (None, "Submit a structured handover only when requested by TinyRig.",
+                         {field: TEXT for field in HANDOVER_FIELDS}, {}),
+    "file.read": ("file_read", "Read a UTF-8 repository file within your readable scope.",
+                  {"path": TEXT}, {}),
+    "file.write": ("file_write", "Write a UTF-8 repository file in your owned scope for a started assignment.",
+                   {"path": TEXT, "content": TEXT}, {}),
+    "skill.read": (None, "Read an on-demand procedure selected for your own role.",
+                   {"name": TEXT}, {}),
+}
+
+NATIVE_OPERATIONS = {"tinyrig_" + op.replace(".", "_"): op for op in OPERATIONS}
+
+
+def can_call(seat: SeatSpec, op: str) -> bool:
+    if op not in OPERATIONS or (op == "skill.read" and not seat.skills):
+        return False
+    capability = OPERATIONS[op][0]
+    return capability is None or capability in seat.capabilities
+
+
+def arguments(op: str, values: dict) -> None:
+    _, _, required, optional = OPERATIONS[op]
+    if required.keys() - values.keys() or values.keys() - required.keys() - optional.keys():
+        raise ValueError(f"{op}: unexpected or missing arguments")
+    for key, schema in (required | optional).items():
+        if key not in values:
+            continue
+        value = values[key]
+        valid = {
+            "string": lambda: isinstance(value, str),
+            "integer": lambda: type(value) is int,
+            "array": lambda: isinstance(value, list) and all(isinstance(item, str) for item in value),
+        }
+        if not valid[schema["type"]]():
+            raise ValueError(f"{op}: invalid {key}")
+
+
+def native_tools(seat: SeatSpec) -> list[dict]:
+    tools = []
+    for name, op in NATIVE_OPERATIONS.items():
+        if not can_call(seat, op):
+            continue
+        _, description, required, optional = OPERATIONS[op]
+        if op == "skill.read":
+            description += " Available procedures. " + " ".join(
+                f"{skill.name} — {skill.description}" for skill in seat.skills
+            )
+        tools.append({
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object", "properties": required | optional,
+                "required": list(required), "additionalProperties": False,
+            },
+        })
+    return tools

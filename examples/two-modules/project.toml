@@ -1,0 +1,61 @@
+schema_version = 1
+
+[project]
+name = "Label Line"
+factory = "modular-development"
+factory_version = "1.0.0"
+repository = "."
+inbox_seat = "strategist"
+manager_seat = "project_manager"
+instructions = """
+Label Line implements a small Python command that normalizes input and formats
+the result for display. Keep the two modules independent. The public contract
+is in interfaces/label.toml. The integration entry point is integration.label.
+Run checks from the project directory with
+`python3 -B -m unittest discover -s tests`. Keep the project dependency-free.
+"""
+
+[paths]
+interfaces = "interfaces"
+modules = "modules"
+documentation = "docs"
+integration = "integration"
+tests = "tests"
+build = "out"
+
+[seats.strategist]
+template = "strategist"
+
+[seats.project_manager]
+template = "project_manager"
+instructions = "Use the Architect for contract changes, the formatter and normalizer seats for their modules, and the Integrator for the command. Use Testing, Builder and Documentation for verification and user guidance when the objective calls for them."
+
+[seats.architect]
+template = "architect"
+
+[seats.researcher]
+template = "researcher"
+
+[seats.documentation]
+template = "documentation"
+documentation_path = "docs"
+instructions = "Maintain the usage notes for a Python command-line user."
+
+[seats.formatter]
+template = "implementer"
+module_path = "modules/formatter"
+instructions = "Own the formatting applied after normalization."
+
+[seats.normalizer]
+template = "implementer"
+module_path = "modules/normalizer"
+instructions = "Own normalization of input text for the formatter."
+
+[seats.testing]
+template = "testing"
+
+[seats.builder]
+template = "builder"
+
+[seats.integrator]
+template = "integrator"

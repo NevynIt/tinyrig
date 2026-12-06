@@ -1,0 +1,16 @@
+schema_version = 1
+
+[normalizer]
+module = "modules.normalizer.normalizer"
+signature = "normalize(text: str) -> str"
+behavior = "Trim leading and trailing whitespace and preserve the rest."
+
+[formatter]
+module = "modules.formatter.formatter"
+signature = "format_label(text: str) -> str"
+behavior = "Wrap the normalized input in square brackets, including [] for an empty string."
+
+[integration]
+module = "integration.label"
+signature = "make_label(text: str) -> str"
+behavior = "Normalize the raw text and pass the result to the formatter."

@@ -1,5 +1,6 @@
 # TinyRig progress
 
-- Phase 1. Codex CLI 0.174.0 schema inspected. An authenticated probe created independent threads, observed turn/status/context events and a weekly account reset, resumed the same thread after restarting App Server, and archived it. A controlled Responses transport verified replacement base instructions and role tool selection.
-- Current milestone. Compile factory and project definitions, connect to App Server, and deliver messages across persistent logical seats.
-- Native shell sandbox on the development host still needs verification. Desktop attachment is optional for this release.
+- Phases 1–2. Compiled role definitions, permissions, and procedure selection. Connected the native App Server to persistent logical seats and message delivery.
+- Phases 3–5. Implemented the authorized backlog, watchdog, safe context rotation, budget pacing, authenticated Inbox, and terminal service. Added the reusable factory and Label Line demo.
+- Phase 6. The deterministic full workflow and Codex protocol tests pass. The authenticated smoke exercised Inbox, peer messaging, scoped writes, context handover, and exact-thread resumption. Finishing release documentation and publishing.
+- The development host does not support the native shell namespaces Codex needs. Desktop attachment remains unverified.
