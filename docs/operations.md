@@ -15,7 +15,7 @@ Run these scripts from a TinyRig checkout on Linux. Use Python 3.11 or later and
 
 Use `--venv PATH` or `TINYRIG_VENV` to select the same custom environment across scripts. The default executable directory is `~/.local/share/tinyrig/venv/bin` unless `XDG_DATA_HOME` is set. Add it to your terminal PATH or use the printed executable path.
 
-The foreground demo prints its Inbox address and state directory. Use `operator` and the password supplied at startup. An empty password starts a terminal-only instance. The [Label Line walkthrough](../examples/two-modules/README.md) includes an objective to authorize and the outputs to verify. Closing or refreshing Inbox has no effect on server work. Use the persistent user service for work that should continue after the terminal closes.
+The foreground demo prints its Inbox address and state directory. Use `operator` (or set `TINYRIG_INBOX_USERNAME` in the service environment) and the password supplied at startup. An empty password starts a terminal-only instance. The [Label Line walkthrough](../examples/two-modules/README.md) includes an objective to authorize and the outputs to verify. Closing or refreshing Inbox has no effect on server work. Use the persistent user service for work that should continue after the terminal closes.
 
 ## Bring a project
 

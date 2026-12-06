@@ -1,6 +1,7 @@
 """The authenticated operator conversation over a loopback HTTP listener."""
 
 import hmac
+import os
 from base64 import b64decode
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -109,7 +110,8 @@ def _authenticated(header: str, expected: bytes) -> bool:
 def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Application:
     if not password:
         raise ValueError("An Inbox password is required")
-    expected_credentials = f"operator:{password}".encode("utf-8")
+    username = os.environ.get("TINYRIG_INBOX_USERNAME", "operator")
+    expected_credentials = f"{username}:{password}".encode("utf-8")
 
     @web.middleware
     async def authenticate(request: web.Request, handler: Callable):
