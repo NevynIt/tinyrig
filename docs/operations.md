@@ -21,7 +21,7 @@ The foreground demo prints its Inbox address and state directory. Use `operator`
 
 1. Copy the [example project](../examples/two-modules/project.toml) into your project or operator configuration directory.
 2. Select a [factory](../factory.toml). The names and versions in the project must match it.
-3. Create and bind the actual directories. Give each writing seat disjoint ownership. A read scope can include other seats' output when that profession needs it.
+3. Create and bind the actual directories. Give each writing seat disjoint ownership. Put known shared inputs and their exact paths within the intended seats' read scopes.
 4. Run `tinyrig validate --factory PATH --project PATH`. Start through `scripts/service` or `tinyrig start` with the same options.
 5. Check role prompts and permissions with `tinyrig --state-dir PATH inspect SEAT`. Configure models and narrower seat grants in TOML. Validate and restart after changes. Rotate a seat to update the native tool catalogue on an existing conversation.
 
@@ -79,7 +79,7 @@ Use a private state directory outside the project repository. Back up the projec
 - **Budget.** `tinyrig budget status` reports allowance, window reset, pace, and reserve. `budget pause` holds discretionary work, `budget resume` restores pacing, and `budget resume --override` deliberately bypasses pacing. The optional `minimum_remaining` guard holds all new turns at or below its percentage in any current window and when fresh allowance data is unavailable. It also applies during an override. Give it headroom for unfinished turns and other apps sharing the account.
 - **Context.** `tinyrig context status` shows current occupancy and pending rotations. `context rotate SEAT` uses the next safe assignment boundary. At an agreed stalled checkpoint use `--checkpoint`. Messages stay with the seat. `context history SEAT` shows generations and the handover.
 - **Restart.** The server resumes the same native thread IDs. Deliveries without known completion become uncertain. Review effects before retrying. An active native turn blocks retry until it can safely resume. Work never becomes accepted solely because a turn disappeared.
-- **Native history.** Stop the service and run `CODEX_HOME=STATE_DIR/codex codex resume THREAD_ID` over SSH under the service account. Inspect the history without submitting a turn, close the client, then restart TinyRig. The managed App Server uses private stdio. Direct desktop attachment to these exact managed threads remains unverified. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
+- **Native history.** Stop the service. In an empty directory outside your checkouts, run `CODEX_HOME=STATE_DIR/codex codex resume THREAD_ID --cd "$PWD" -a never` over SSH under the service account. Inspect the history without submitting a turn, close the client, then restart TinyRig. This workflow was verified with the native terminal client. Direct desktop attachment to the private managed App Server remains unverified. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
 
 ## Verify
 

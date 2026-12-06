@@ -15,15 +15,15 @@ The extended acceptance run started from the published 0.1.0 wheel in a fresh vi
 | 10. Enforce role boundaries | Real Architect, Implementers, Testing, Builder and Integrator exercised distinct scopes. The independent native shell test verified owned writes and denied sibling and credential access and host network access |
 | 11. Report progress | The live tasks reported start, stall, and submission. Deterministic tests check ownership and each transition |
 | 12. Accept verified results | The real Project Manager accepted the contract, module edits, assembly, tests, build and docs. The native Builder passed seven tests |
-| 13. Recover dormant work | Deterministic default-interval test wakes only the Project Manager and recovers the owner. The live run includes a deliberately stalled no-file drill |
-| 14. Rotate at the threshold | Deterministic tests cross the threshold and defer until safe. The native smoke initialized a successor from a structured handover |
-| 15. Preserve continuity | Queued-message and assignment continuity are tested across rotation. The native smoke retained the old handover and the successor ID |
+| 13. Recover dormant work | The actual default 30-minute watchdog notified the Project Manager. It recovered the stalled Researcher assignment and accepted its resulting submission |
+| 14. Rotate at the threshold | After restart, real context telemetry crossed a temporary 2.90% test threshold and triggered Project Manager rotation. The deterministic test also checks deferral during active work |
+| 15. Preserve continuity | The native successor initialized from the saved handover and processed a message queued during rotation. The outgoing thread was archived and the backlog was unchanged |
 | 16. Pace usage | Observed real allowance and reset times. Simulated tests verify pacing, catch-up, hard limits, unknown readings, and the allowance guard |
 | 17. Disconnect the client | The live Inbox request ended before execution. The systemd service continued the work and retained its result. An independent browser test closed Firefox during an active turn |
-| 18. Restart | The authenticated smoke resumed the exact native thread with task and Inbox state; restart tests also distinguish pending and uncertain deliveries |
-| 19. Inspect role layers | The actual model request confirmed replacement instructions. CLI inspection enumerates compiled layers, skills, permissions, and provenance |
+| 18. Restart | The actual systemd restart resumed nine other native threads by exact ID and preserved the accepted tasks. Restart tests distinguish pending and uncertain deliveries |
+| 19. Inspect role layers | The actual model request confirmed replacement instructions. Offline CLI inspection enumerates ordered layers, skills, capabilities, and provenance |
 | 20. Reuse a factory | The shipped factory compiled for Label Line and the distinct Unit Mapper layout |
 
-The protocol and sandbox tests use a local test provider and the installed App Server. Timing and injected failure tests use simulated clocks and runtime events. The live workflow used the authorized Codex account. Native desktop attachment and a physical phone using private HTTPS remain unverified.
+The published 0.1.1 scripts also passed from another fresh checkout. The expanded suite passed 49 tests, including the account-free native protocol and sandbox probes, and the unchanged example passed three baseline tests. Supplemental timing and injected failure tests use simulated clocks and runtime events. The live workflow used the authorized Codex account. The installed native terminal client displayed a managed thread while its TinyRig service was stopped. Direct desktop attachment and a physical phone using private HTTPS remain unverified.
 
 [Reproduce the checks](operations.md#verify)
