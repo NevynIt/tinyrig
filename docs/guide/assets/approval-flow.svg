@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="506" viewBox="0 0 640 506" role="img" aria-labelledby="title desc">
+<title id="title">Discussion, authorization and acceptance</title>
+<desc id="desc">The operator can ask without authorizing. With approval, the Strategist routes the objective ID and the Project Manager creates tasks. The owner submits evidence and the Project Manager decides whether to accept or return it.</desc>
+<rect width="640" height="506" rx="18" fill="#eef5fb"/>
+<g font-family="system-ui,sans-serif" fill="#102c44">
+<text x="32" y="46" font-size="26" font-weight="700">A reply is not an approval</text>
+<rect x="32" y="71" width="268" height="87" rx="10" fill="#fff"/>
+<rect x="320" y="71" width="288" height="87" rx="10" fill="#d5efea"/>
+<g font-size="20" font-weight="700"><text x="50" y="105">Ask without authorizing</text><text x="338" y="95"><tspan>Authorize a</tspan> <tspan x="338" y="117">defined objective</tspan></text></g>
+<g font-size="17"><text x="50" y="133">Strategist replies in Inbox.</text><text x="338" y="142">Approval gets an objective ID.</text></g>
+<path d="M464 158v29m-7-8 7 8 7-8 M464 247v23m-7-8 7 8 7-8 M464 327v23m-7-8 7 8 7-8 M464 407v23m-7-8 7 8 7-8" fill="none" stroke="#28646c" stroke-width="3"/>
+<g fill="#fff"><rect x="320" y="191" width="288" height="56" rx="10"/><rect x="320" y="273" width="288" height="54" rx="10"/><rect x="320" y="353" width="288" height="54" rx="10"/><rect x="320" y="433" width="288" height="48" rx="10"/></g>
+<g font-size="17"><text x="338" y="224">Strategist routes approved ID</text><text x="338" y="306">Manager assigns scoped tasks</text><text x="338" y="386">Task owner submits evidence</text><text x="338" y="463">Manager accepts or returns work</text></g>
+<text x="50" y="224" font-size="17">No new work is authorized</text><text x="50" y="249" font-size="17">by an ordinary question.</text>
+</g></svg>

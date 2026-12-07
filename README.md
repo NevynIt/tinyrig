@@ -14,3 +14,5 @@ On Linux with Python 3.11+, Codex CLI 0.174.0, and a working [Codex sandbox](htt
 Open the loopback Inbox address printed by the script. Sign in as `operator` with the Inbox password you chose. Send a question to the Strategist or explicitly authorize an objective from the [Label Line walkthrough](examples/two-modules/README.md).
 
 The [operator manual](docs/operations.md) covers your own project, script options, seat prompts, approvals, persistent hosting, recovery, and verification.
+
+The [visual guide](docs/guide/README.md) walks through setup, steering the team, reviewing evidence, and running a check that needs a person.

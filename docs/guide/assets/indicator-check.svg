@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="253" viewBox="0 0 640 253" role="img" aria-labelledby="title desc">
+<title id="title">Indicator restoration: expected versus observed</title>
+<desc id="desc">The expected sequence is off, on, off. The failed run showed off, on, on. Initially off makes a failure to restore visible.</desc>
+<rect width="640" height="253" rx="18" fill="#eef5fb"/>
+<g font-family="system-ui,sans-serif" fill="#102c44">
+<text x="30" y="46" font-size="26" font-weight="700">Did the initial state come back?</text>
+<g text-anchor="middle" font-size="17" font-weight="700">
+<text x="237" y="89">Before</text><text x="380" y="89">During test</text><text x="528" y="89">After exit</text>
+</g>
+<rect x="28" y="106" width="584" height="46" rx="8" fill="#fff"/>
+<rect x="28" y="159" width="584" height="46" rx="8" fill="#fff"/>
+<rect x="466" y="161" width="144" height="42" rx="7" fill="#ffdecf"/>
+<g font-size="18"><text x="44" y="136">Expected</text><text x="44" y="189">Observed</text></g>
+<g text-anchor="middle" font-size="18">
+<text x="237" y="136">Off</text><text x="380" y="136">On</text><text x="528" y="136">Off</text>
+<text x="237" y="189">Off</text><text x="380" y="189">On</text><text x="528" y="189" font-weight="700">On — fail</text>
+</g>
+<text x="30" y="233" font-size="16">Starting off makes an indicator left on easy to detect.</text>
+</g></svg>
