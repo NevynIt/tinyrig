@@ -6,6 +6,7 @@ import math
 import re
 import tomllib
 from dataclasses import dataclass, field
+from importlib.resources import files
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -26,6 +27,17 @@ handover requests as instructions to report continuity through the handover tool
 For a peer who needs an answer, use the message tool to send it to their seat.
 The human receives the Strategist's final reply to a message from Inbox. Use the
 message tool for proactive reports to the human."""
+OPERATOR_GUIDE = "tinyrig_operator_guide"
+INBOX_PROTOCOL = """Ask for approval in plain language. State what work the
+person would be authorizing and ask them to use the Inbox approval checkbox
+when ready. Inbox creates the objective ID. Carry it internally to the Project
+Manager once approved. When asked about budget, explain the runtime's read-only
+snapshot and the reason work is waiting. The operator controls pacing. A pacing
+override applies to the project's queue, and account limits and the protected
+minimum still apply. When asked who is working, check the current seat list and
+use task details when a turn is linked to a task. Distinguish active turns from
+pending assignments. Read tinyrig_operator_guide with the skill tool when asked
+how to use TinyRig from Inbox or the command line."""
 TEMPLATE_FIELDS = {
     "parameters", "base_prompt", "fragments", "skills", "capabilities", "read",
     "write", "web_search", "model", "models", "effort", "max_effort",
@@ -297,15 +309,23 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
     ]
     writable = ", ".join(str(path) for path in grants["write"]) or "none"
     readable = ", ".join(str(path) for path in dict.fromkeys(grants["read"] + grants["write"])) or "none"
+    routing = PROTOCOL
+    seat_skills = tuple(skills[key] for key in dict.fromkeys(take_skills))
+    if name == project.get("inbox_seat", "strategist"):
+        routing += "\n\n" + INBOX_PROTOCOL
+        seat_skills += (Skill(
+            OPERATOR_GUIDE, "Explain TinyRig Inbox, approval, project commands, and pacing.",
+            files("tinyrig").joinpath("operator-guide.md").read_text(encoding="utf-8"),
+        ),)
     layers = (
         *(PromptLayer(source, substitute(value, bindings, label)) for source, value in instructions if value),
         PromptLayer("tinyrig.seat_identity", f"Your logical seat is {name}. Project repository: {repository}."),
         PromptLayer("tinyrig.file_permissions", f"Readable directories: {readable}. Writable directories: {writable}."),
-        PromptLayer("tinyrig.routing_protocol", PROTOCOL),
+        PromptLayer("tinyrig.routing_protocol", routing),
     )
     return SeatSpec(
         name, template_name, "\n\n".join(layer.text for layer in layers),
-        tuple(skills[key] for key in dict.fromkeys(take_skills)), capabilities,
+        seat_skills, capabilities,
         grants["read"], grants["write"], use_web, model, effort, parameters, layers,
     )
 
@@ -315,6 +335,29 @@ def policy(factory: dict, project: dict, name: str, defaults) -> dict:
     return fields | table(factory.get(name, {}), f"factory {name}", set(fields)) | table(
         project.get(name, {}), f"project {name}", set(fields),
     )
+
+
+def discover_project() -> Path | None:
+    cwd = Path.cwd()
+    for directory in (cwd, *cwd.parents):
+        for location in (directory, directory / "rig", directory / ".tinyrig"):
+            candidate = location / "project.toml"
+            if candidate.is_file():
+                return candidate.resolve()
+        if (directory / ".git").exists():
+            break
+    return None
+
+
+def load_project(factory: Path | None = None, project: Path | None = None) -> Project:
+    project_path = project.expanduser().resolve() if project is not None else discover_project()
+    if project_path is None:
+        raise ValueError("No TinyRig project.toml found. Run from a project folder or pass --project PATH.")
+    if factory is None:
+        factory = project_path.with_name("factory.toml")
+        if project is not None and not factory.exists():
+            factory = Path("factory.toml")
+    return load(factory.expanduser(), project_path)
 
 
 def load(factory_path: Path, project_path: Path) -> Project:
@@ -343,6 +386,8 @@ def load(factory_path: Path, project_path: Path) -> Project:
                  table(factory.get("fragments", {}), "fragments").items()}
     skills = {}
     for key, value in table(factory.get("skills", {}), "skills").items():
+        if key == OPERATOR_GUIDE:
+            raise ValueError(f"{key} is reserved for TinyRig's built-in operator guide")
         value = table(value, f"skill {key}", {"description", "instructions"})
         skills[key] = Skill(key, string(value.get("description"), f"skill {key}.description"),
                             string(value.get("instructions"), f"skill {key}.instructions"))

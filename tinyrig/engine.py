@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import files, gitops, governor, operations
 from .codex import CodexError
-from .config import Project, boolean, number
+from .config import Project, boolean, integer, number
 from .store import Store
 from .tasks import TaskBoard
 
@@ -142,6 +142,7 @@ class Engine:
             paused=self.store.setting("budget_paused", False),
             target=self.store.setting("budget_target", policy.remaining_at_reset),
             override=self.store.setting("budget_override", False),
+            speed=self.store.setting("budget_speed"),
         )
         error = self.store.setting("allowance_error")
         if error:
@@ -206,6 +207,12 @@ class Engine:
             usage = row["used_tokens"] / row["context_window"]
             row["context_occupancy"] = round(usage, 4)
         row["queued"] = len(self.store.queued(name))
+        if row["active_turn"]:
+            active = self.db.execute(
+                "SELECT task_id FROM messages WHERE thread=? AND turn=?", (row["thread"], row["active_turn"])
+            ).fetchone()
+            if active and active["task_id"]:
+                row["active_task"] = active["task_id"]
         return row
 
     def seat(self, name):
@@ -333,8 +340,18 @@ class Engine:
                             (TURN_PENDING, name))
             self.db.execute("UPDATE messages SET state='dispatching', thread=? WHERE id=?", (thread, message_id))
         seat = self.project.seats[name]
-        task = f"\nRelated task: {message['task_id']}." if message["task_id"] else ""
-        text = f"TinyRig message {message_id} from {message['sender']} ({message['kind']}).{task}\n\n{message['body']}"
+        header = f"TinyRig message {message_id} from {message['sender']} ({message['kind']})."
+        if message["task_id"]:
+            header += f"\nRelated task: {message['task_id']}."
+        if name == self.project.inbox_seat and message["sender"] == ADMIN:
+            budget = self.budget()
+            snapshot = {key: budget[key] for key in (
+                "telemetry", "windows", "remaining_percent", "ideal_used_percent",
+                "target_remaining_percent", "minimum_remaining_percent", "max_concurrent",
+                "discretionary", "admission_stopped", "reason",
+            ) if key in budget}
+            header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
+        text = f"{header}\n\n{message['body']}"
         can_write = bool(seat.write) and message["kind"] != "handover" and any(
             item["status"] in {"assigned", "started"} and (
                 not item["write_scope"] or all(
@@ -638,11 +655,12 @@ class Engine:
     def inbox(self, op, args):
         strategist = self.project.inbox_seat
         if op == "inbox.history":
+            after = integer(args.get("after", 0), "message cursor", 0, (1 << 63) - 1)
             return [dict(row) for row in self.db.execute("""
                 SELECT id,sender,recipient,body,timestamp,state FROM messages
-                WHERE (sender='human' AND recipient=?) OR (sender=? AND recipient='human')
+                WHERE id>? AND ((sender='human' AND recipient=?) OR (sender=? AND recipient='human'))
                 ORDER BY id
-            """, (strategist, strategist))]
+            """, (after, strategist, strategist))]
         body = self.message_body(args.get("body"))
         authorize = boolean(args.get("authorize", False), "authorize")
         with self.db:
@@ -659,6 +677,39 @@ class Engine:
         if objective:
             result["objective"] = objective["id"]
         return result
+
+    def inbox_activity(self):
+        seats = [
+            row for row in self.db.execute("""
+                SELECT name, state, rotations.phase,
+                    EXISTS(SELECT 1 FROM messages WHERE recipient=seats.name AND state='queued') AS queued
+                FROM seats LEFT JOIN rotations ON rotations.seat=seats.name ORDER BY name
+            """) if row["name"] in self.project.seats
+        ]
+        open_tasks, stalled_tasks = self.db.execute("""
+            SELECT COUNT(*), COUNT(CASE WHEN status='stalled' THEN 1 END)
+            FROM tasks WHERE status!='completed'
+        """).fetchone()
+        working = [seat["name"] for seat in seats
+                   if seat["state"] == "working" or seat["phase"] == "successor"]
+        details = []
+        for name in working:
+            task_id = self.seat_status(name).get("active_task")
+            details.append({
+                "name": name, "template": self.project.seats[name].template, "task_id": task_id,
+                "title": self.tasks.get_task(task_id)["title"] if task_id else None,
+            })
+        return {
+            "connected": self.connected,
+            "working": working,
+            "working_details": details,
+            "queued": sum(seat["queued"] and seat["state"] != "budget-paused" for seat in seats),
+            "budget_waiting": sum(seat["queued"] and seat["state"] == "budget-paused" for seat in seats),
+            "unavailable": sum(seat["state"] == "error" or seat["state"] == "offline" and seat["queued"]
+                               for seat in seats),
+            "open_tasks": open_tasks,
+            "stalled_tasks": stalled_tasks,
+        }
 
     def scoped_write(self, seat, args):
         path = files.file_path(self.project, seat, args["path"], write=True)
@@ -773,6 +824,8 @@ class Engine:
                 return self.store.message(message["id"])
             case "inbox.history" | "inbox.send":
                 return self.inbox(op, args)
+            case "inbox.activity":
+                return self.inbox_activity()
             case "context.history":
                 self.seat(name)
                 return self.store.history(name)
@@ -782,6 +835,21 @@ class Engine:
                 return self.save_handover(actor, args)
             case "budget.status":
                 return self.budget()
+            case "budget.dial":
+                if actor != ADMIN:
+                    raise ValueError("Only the operator can adjust the budget dials")
+                if set(args) not in ({"speed"}, {"target"}):
+                    raise ValueError("Provide one dial adjustment")
+                with self.db:
+                    if "speed" in args:
+                        self.store.save_setting("budget_speed", integer(args["speed"], "burn rate", 0, 100))
+                        self.store.save_setting("budget_paused", False)
+                        self.store.save_setting("budget_override", False)
+                    else:
+                        self.store.save_setting("budget_target", number(args["target"], "reset target", 0, 100))
+                        if self.store.setting("budget_speed") is None:
+                            self.store.save_setting("budget_speed", 50)
+                return self.budget()
             case "budget.pause" | "budget.resume" | "budget.target":
                 with self.db:
                     if op == "budget.target":
@@ -789,6 +857,7 @@ class Engine:
                     else:
                         self.store.save_setting("budget_paused", op == "budget.pause")
                         self.store.save_setting("budget_override", boolean(args.get("override", False), "override"))
+                        self.store.save_setting("budget_speed", None)
                 return self.budget()
             case "watchdog.status":
                 return self.watchdog()

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 import stat
 from pathlib import Path
 
@@ -10,6 +11,20 @@ from tinyrig import cli, config, server
 ROOT = Path(__file__).resolve().parents[1]
 FACTORY = ROOT / "factory.toml"
 PROJECT = ROOT / "examples/two-modules/project.toml"
+
+
+class QuietRuntime:
+    def __init__(self, *_args):
+        pass
+
+    async def open(self):
+        pass
+
+    async def limits(self):
+        return {}
+
+    async def close(self):
+        pass
 
 
 def test_cli_validates_offline_and_maps_structured_options(tmp_path, monkeypatch, capsys):
@@ -46,19 +61,6 @@ def test_cli_validates_offline_and_maps_structured_options(tmp_path, monkeypatch
 
 
 def test_unix_service_is_private_exclusive_and_stops_cleanly(tmp_path, monkeypatch):
-    class QuietRuntime:
-        def __init__(self, *_args):
-            pass
-
-        async def open(self):
-            pass
-
-        async def limits(self):
-            return {}
-
-        async def close(self):
-            pass
-
     monkeypatch.setattr(server, "CodexRuntime", QuietRuntime)
     project = config.load(FACTORY, PROJECT)
     state = tmp_path / "state"
@@ -99,6 +101,81 @@ def test_unix_service_is_private_exclusive_and_stops_cleanly(tmp_path, monkeypat
             if not service.done():
                 service.cancel()
                 await asyncio.gather(service, return_exceptions=True)
+
+    asyncio.run(verify())
+
+
+def test_folder_context_routes_two_live_projects(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(server, "CodexRuntime", QuietRuntime)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
+    monkeypatch.delenv("TINYRIG_STATE_DIR", raising=False)
+    projects = {}
+    for name, config_folder in (("First", "."), ("Second", "rig")):
+        repo = tmp_path / name
+        shutil.copytree(PROJECT.parent, repo)
+        manifest_dir = repo / config_folder
+        manifest_dir.mkdir(exist_ok=True)
+        manifest = manifest_dir / "project.toml"
+        manifest.write_text(PROJECT.read_text().replace("Label Line", name).replace(
+            'repository = "."', 'repository = ".."' if config_folder == "rig" else 'repository = "."',
+        ))
+        if config_folder == "rig":
+            (repo / "project.toml").unlink()
+        shutil.copyfile(FACTORY, manifest_dir / "factory.toml")
+
+        child = repo / "modules/formatter"
+        monkeypatch.chdir(child)
+        assert cli.main(["validate"]) == 0
+        validated = json.loads(capsys.readouterr().out)
+        assert validated["repository"] == str(repo)
+        assert validated["project_path"] == str(manifest)
+        assert cli.main(["inspect", "formatter"]) == 0
+        assert json.loads(capsys.readouterr().out)["provenance"]["project_path"] == str(manifest)
+        projects[name] = child, manifest, Path(validated["state_dir"])
+    assert projects["First"][2] != projects["Second"][2]
+
+    async def verify():
+        services = []
+        try:
+            for _, manifest, state in projects.values():
+                project = config.load_project(project=manifest)
+                services.append(asyncio.create_task(server.serve(project, state)))
+            async with asyncio.timeout(3):
+                while not all((state / server.SOCKET_NAME).exists() for _, _, state in projects.values()):
+                    for service in services:
+                        if service.done():
+                            await service
+                    await asyncio.sleep(.01)
+
+            async def command(args):
+                assert await asyncio.to_thread(cli.main, args) == 0
+                return json.loads(capsys.readouterr().out)
+
+            for name, (child, _, _) in projects.items():
+                monkeypatch.chdir(child)
+                assert (await command(["status"]))["project"] == name
+                assert (await command(["objective", "authorize", name]))["id"] == "O001"
+                assert (await command(["objective", "list"]))[0]["body"] == name
+                assert "tools" in await command(["inspect", "formatter"])
+            assert (await command(["--state-dir", str(projects["First"][2]), "status"]))["project"] == "First"
+            monkeypatch.setenv("TINYRIG_STATE_DIR", str(projects["First"][2]))
+            assert (await command(["status"]))["project"] == "First"
+            monkeypatch.delenv("TINYRIG_STATE_DIR")
+
+            independent = projects["First"][0] / "independent"
+            independent.mkdir()
+            (independent / ".git").touch()
+            monkeypatch.chdir(independent)
+            assert cli.main(["status"]) == 1
+            assert "No TinyRig project found here" in capsys.readouterr().err
+            for child, _, _ in projects.values():
+                monkeypatch.chdir(child)
+                assert await command(["stop"]) == {"stopping": True}
+            await asyncio.wait_for(asyncio.gather(*services), 3)
+        finally:
+            for service in services:
+                service.cancel()
+            await asyncio.gather(*services, return_exceptions=True)
 
     asyncio.run(verify())
 

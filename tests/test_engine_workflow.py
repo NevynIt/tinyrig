@@ -96,8 +96,16 @@ def test_inbox_objective_to_verified_results(demo):
             assert not native.started
             conversation = await engine.dispatch("inbox.send", {"body": "Can we change the label style?"})
             assert conversation["state"] == "queued"
+            assert (await engine.dispatch("inbox.activity", {}))["queued"] == 1
             await engine.step()
             assert list(native.active) == ["strategist"]
+            snapshot = native.active["strategist"].text.split("Current TinyRig budget (read-only): ")[1].splitlines()[0]
+            assert '"remaining_percent": 99' in snapshot and "reset_credits" not in snapshot
+            assert "Inbox creates the objective ID." in project.seats["strategist"].prompt
+            assert "Inbox creates the objective ID." not in project.seats["normalizer"].prompt
+            guide = await native.call("strategist", "skill.read", name="tinyrig_operator_guide")
+            assert "tinyrig budget status" in guide["instructions"] and "approval checkbox" in guide["instructions"]
+            assert (await engine.dispatch("inbox.activity", {}))["working"] == ["strategist"]
             assert await native.call("strategist", "objective.list") == []
             assert "tinyrig_file_write" not in native.started["strategist"]
             await native.complete("strategist", "Please explicitly approve the desired output.")
@@ -132,6 +140,10 @@ def test_inbox_objective_to_verified_results(demo):
             await native.call("project_manager", "task.assign", id=normalizer_id, seat="normalizer")
             await native.complete("project_manager")
             assert f"Related task: {normalizer_id}" in native.active["normalizer"].text
+            assert "Current TinyRig budget" not in native.active["normalizer"].text
+            assert (await engine.dispatch("seat.status", {"seat": "normalizer"}))["active_task"] == normalizer_id
+            with pytest.raises(ValueError, match="Skill is not selected"):
+                await native.call("normalizer", "skill.read", name="tinyrig_operator_guide")
 
             normalized = "def normalize(text: str) -> str:\n    return text.strip().casefold()\n"
             with pytest.raises(ValueError, match="started task"):
@@ -145,6 +157,8 @@ def test_inbox_objective_to_verified_results(demo):
             with pytest.raises(ValueError, match="outside this seat"):
                 await native.call("normalizer", "file.write", path=FORMATTER, content=normalized)
             await native.call("normalizer", "task.stall", id=normalizer_id, reason="Need blank-input decision")
+            activity = await engine.dispatch("inbox.activity", {})
+            assert activity["open_tasks"] == 2 and activity["stalled_tasks"] == 1
             with pytest.raises(ValueError, match="started task"):
                 await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
             await native.complete("normalizer")
@@ -192,6 +206,9 @@ def test_inbox_objective_to_verified_results(demo):
                 ("human", "processed"), ("strategist", "processed"), ("strategist", "processed"),
             ]
             assert history[-1]["body"] == report
+            assert await engine.dispatch("inbox.history", {"after": history[-3]["id"]}) == history[-2:]
+            activity = await engine.dispatch("inbox.activity", {})
+            assert not activity["working"] and not activity["open_tasks"]
             assert not native.active
             assert set(native.started) == {"strategist", "project_manager", "normalizer", "formatter"}
         finally:

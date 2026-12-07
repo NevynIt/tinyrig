@@ -38,7 +38,11 @@ assert "TINYRIG_INBOX_PASSWORD" not in os.environ
 with open(os.environ["SERVICE_TEST_CALLS"], "a") as calls:
     calls.write(json.dumps([tool, *sys.argv[1:]]) + "\n")
 if tool == "tinyrig":
-    print(json.dumps({"repository": os.environ["SERVICE_TEST_REPOSITORY"]}))
+    print(json.dumps({
+        "repository": os.environ["SERVICE_TEST_REPOSITORY"],
+        "factory_path": sys.argv[sys.argv.index("--factory") + 1],
+        "project_path": sys.argv[sys.argv.index("--project") + 1],
+    }))
 elif tool == "codex":
     marker = Path(os.environ["CODEX_HOME"]) / "signed-in"
     if sys.argv[2] == "status":

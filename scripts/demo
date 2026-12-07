@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import hashlib
+import json
 import os
 import shlex
 import shutil
@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from _quickstart import ROOT, data_home, state_home, venv_path
+from _quickstart import ROOT, data_home, venv_path
 
 SOURCE = ROOT / "examples/two-modules"
 
@@ -44,12 +44,8 @@ def prepare_demo(destination: Path) -> None:
         project.rename(destination)
 
 
-def demo_state(destination: Path, default_demo: Path, override: Path | None) -> Path:
-    name = "demo"
-    if destination != default_demo:
-        digest = hashlib.sha256(os.fsencode(destination)).hexdigest()[:12]
-        name = f"demo-{digest}"
-    state = (override or state_home() / name).expanduser().resolve()
+def demo_state(destination: Path, state_path: Path) -> Path:
+    state = state_path.expanduser().resolve()
     if state.is_relative_to(destination) or destination.is_relative_to(state):
         raise ValueError("Choose a private state directory separate from the demo")
     if state.is_relative_to(ROOT) or ROOT.is_relative_to(state):
@@ -92,16 +88,16 @@ def main() -> None:
         raise ValueError("TinyRig requires Python 3.11 or later")
     if not 1 <= args.inbox_port <= 65535:
         raise ValueError("Inbox port must be between 1 and 65535")
-    default_demo = (data_home() / "demo").resolve()
-    destination = (args.destination or default_demo).expanduser().resolve()
-    state = demo_state(destination, default_demo, args.state_dir)
+    destination = (args.destination or data_home() / "demo").expanduser().resolve()
     environment = venv_path(args.venv)
     tinyrig = environment / "bin/tinyrig"
     if not tinyrig.is_file():
         raise ValueError(f"TinyRig is missing at {tinyrig}. Run scripts/setup for this environment.")
     prepare_demo(destination)
     config = ["--factory", str(destination / "factory.toml"), "--project", str(destination / "project.toml")]
-    subprocess.run([tinyrig, "validate", *config], check=True)
+    validated = subprocess.run([tinyrig, "validate", *config], check=True, text=True, stdout=subprocess.PIPE)
+    state = demo_state(destination, args.state_dir or Path(json.loads(validated.stdout)["state_dir"]))
+    print(validated.stdout, end="")
     print(f"Demo project at {destination}\nPrivate runtime state at {state}", flush=True)
 
     codex = None
@@ -122,8 +118,11 @@ def main() -> None:
             service_env["TINYRIG_INBOX_PASSWORD"] = password
     if service_env.get("TINYRIG_INBOX_PASSWORD"):
         print(f"Inbox at http://127.0.0.1:{args.inbox_port}/ as operator")
-    print("Inspect the service from another terminal with " +
-          shlex.join([str(tinyrig), "--state-dir", str(state), "status"]), flush=True)
+    if args.state_dir or service_env.get("TINYRIG_STATE_DIR"):
+        instructions = shlex.join([str(tinyrig), "--state-dir", str(state), "status"])
+    else:
+        instructions = shlex.join(["cd", str(destination)]) + " && " + shlex.join([str(tinyrig), "status"])
+    print(f"Inspect the service from another terminal with {instructions}", flush=True)
     command = [str(tinyrig), "start", *config, "--state-dir", str(state), "--codex", codex,
                "--inbox-port", str(args.inbox_port)]
     os.execve(tinyrig, command, service_env)

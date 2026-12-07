@@ -21,7 +21,7 @@ tinyrigd = "tinyrig.server:main"
 include = ["tinyrig*"]
 
 [tool.setuptools.package-data]
-tinyrig = ["static/*.css", "static/*.js"]
+tinyrig = ["static/*.css", "static/*.js", "operator-guide.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

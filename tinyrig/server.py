@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -26,11 +27,16 @@ MAX_RESPONSE = 16 * 1024 * 1024
 CLIENT_TIMEOUT = 5
 
 
-def state_directory(path: Path | None = None) -> Path:
+def state_directory(path: Path | None = None, *, project: Path | None = None) -> Path:
     if path is None:
         override = os.environ.get("TINYRIG_STATE_DIR")
         base = os.environ.get("XDG_STATE_HOME")
-        path = Path(override) if override else (Path(base) if base else Path.home() / ".local/state") / "tinyrig"
+        path = (Path(base) if base else Path.home() / ".local/state") / "tinyrig"
+        if override:
+            path = Path(override)
+        elif project is not None:
+            key = hashlib.sha256(os.fsencode(project.resolve())).hexdigest()[:16]
+            path = path / f"p-{key}"
     return path.expanduser().resolve()
 
 
@@ -191,14 +197,14 @@ async def _run(project, state, socket_path, *, password, port, executable):
 
 
 def add_config_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--factory", type=Path, default=Path("factory.toml"), help="Factory TOML path")
-    parser.add_argument("--project", type=Path, default=Path("project.toml"), help="Project TOML path")
+    parser.add_argument("--factory", type=Path, help="Factory TOML path (beside project.toml by default)")
+    parser.add_argument("--project", type=Path, help="Project TOML path (discovered from the current folder by default)")
 
 
 def add_state_argument(parser: argparse.ArgumentParser, default=None) -> None:
     parser.add_argument(
         "--state-dir", type=Path, default=default,
-        help="Private instance directory (TINYRIG_STATE_DIR or XDG state by default)",
+        help="Override the private project state directory (also set by TINYRIG_STATE_DIR)",
     )
 
 
@@ -216,9 +222,9 @@ def run(args: argparse.Namespace) -> int:
     try:
         if not 1 <= args.inbox_port <= 65535:
             raise ValueError("Inbox port must be between 1 and 65535")
-        project = config.load(args.factory, args.project)
+        project = config.load_project(args.factory, args.project)
         asyncio.run(serve(
-            project, state_directory(args.state_dir),
+            project, state_directory(args.state_dir, project=project.project_path),
             password=password, port=args.inbox_port, executable=args.codex,
         ))
         return 0

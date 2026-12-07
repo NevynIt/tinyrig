@@ -29,13 +29,24 @@ def snapshot(limits: dict, now: float) -> dict:
     }
 
 
+def paced_fraction(elapsed: float, speed: int) -> float:
+    if speed == 0:
+        return 0
+    if speed == 100:
+        return 1
+    position = speed / 100
+    weight = position / (1 - position) * math.exp(6 * (position - .5))
+    return elapsed * weight / (1 - elapsed + elapsed * weight)
+
+
 def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
-                  paused: bool, target: float, override: bool) -> dict:
+                  paused: bool, target: float, override: bool, speed: int | None = None) -> dict:
     current = now - observation.get("observed_at", float("-inf")) <= MAX_OBSERVATION_AGE
     windows = [window for window in observation.get("windows", ()) if window["resets_at"] > now] if current else []
     status = {
         "enabled": policy.enabled, "paused": paused, "override": override,
         "target_remaining_percent": target, "observed_at": observation.get("observed_at"),
+        "speed_position": 50 if speed is None else speed,
         "minimum_remaining_percent": policy.minimum_remaining,
         "telemetry": "available" if windows else "unknown", "windows": windows,
         "reset_credits": observation.get("reset_credits") if current else None,
@@ -49,11 +60,13 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         duration = longest["duration_minutes"] * 60
         seconds_left = longest["resets_at"] - now
         elapsed = max(0, duration - seconds_left)
-        ideal = (100 - target) * elapsed / duration
+        fraction = elapsed / duration
+        ideal = (100 - target) * paced_fraction(fraction, status["speed_position"])
         remaining = 100 - longest["used_percent"]
         within_pace = longest["used_percent"] <= ideal + policy.tolerance and remaining > target
         short_headroom = all(window["used_percent"] < 97 for window in windows[1:])
         status |= {
+            "pacing_elapsed_fraction": fraction,
             "ideal_used_percent": round(ideal, 2),
             "catch_up_percent": round(max(0, ideal - longest["used_percent"]), 2),
             "remaining_percent": round(remaining, 2),
@@ -78,6 +91,25 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
             status |= {"admission_stopped": True, "discretionary": False, "reason": "allowance floor requires fresh telemetry"}
         elif any(100 - window["used_percent"] <= policy.minimum_remaining for window in windows):
             status |= {"admission_stopped": True, "discretionary": False, "reason": "minimum remaining allowance reached"}
+    if speed is not None and not status["admission_stopped"]:
+        if speed == 0:
+            status |= {"admission_stopped": True, "discretionary": False, "reason": "stopped by operator"}
+        elif target and not windows:
+            status |= {"admission_stopped": True, "discretionary": False, "reason": "reset target requires fresh telemetry"}
+        elif windows and 100 - windows[0]["used_percent"] <= target:
+            status |= {"admission_stopped": True, "discretionary": False, "reason": "reset target reached"}
+        elif speed == 100:
+            status |= {"discretionary": True, "reason": "full speed"}
+    if windows:
+        spendable = [
+            100 - windows[0]["used_percent"] - target,
+            *(100 - window["used_percent"] - policy.minimum_remaining for window in windows),
+        ]
+        if speed != 100 and policy.enabled and not override:
+            spendable.append(ideal + policy.tolerance - windows[0]["used_percent"])
+        status["available_now_percent"] = (
+            round(max(0, min(spendable)), 2) if status["discretionary"] else 0
+        )
     return status
 
 

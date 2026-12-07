@@ -169,6 +169,50 @@ def test_api_key_admits_assignments_without_chatgpt_allowance(tmp_path):
     asyncio.run(verify())
 
 
+def test_inbox_budget_dials_stop_new_turns_and_preserve_reset_target(tmp_path):
+    async def verify():
+        pilot = replace(project(), budget=BudgetPolicy(minimum_remaining=20, remaining_at_reset=30))
+        engine = Engine(pilot, tmp_path / "dial.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            reading = await runtime.limits()
+            window = reading["rateLimits"]["primary"]
+            window["usedPercent"] = 60
+            engine.emit("account/rateLimits/updated", reading)
+            await created_task(engine)
+            question = await engine.dispatch("inbox.send", {"body": "Are you running?"})
+            stopped = await engine.dispatch("budget.dial", {"speed": 0})
+            assert stopped["admission_stopped"] and stopped["reason"] == "stopped by operator"
+            await engine.step()
+            assert not runtime.turns and engine.store.message(question["id"])["state"] == "queued"
+
+            full = await engine.dispatch("budget.dial", {"speed": 100})
+            assert full["discretionary"] and full["available_now_percent"] == 10
+            await engine.step()
+            assert {turn[0] for turn in runtime.turns} == {"strategist", "formatter"}
+
+            window["usedPercent"] = 70
+            engine.emit("account/rateLimits/updated", reading)
+            for _, thread, turn, *_ in runtime.turns:
+                await runtime.complete(thread, turn)
+            second = await engine.dispatch("inbox.send", {"body": "Another question"})
+            await engine.step()
+            assert engine.budget()["reason"] == "reset target reached"
+            assert engine.store.message(second["id"])["state"] == "queued"
+            assert len(runtime.turns) == 2
+
+            window["usedPercent"] = 80
+            engine.emit("account/rateLimits/updated", reading)
+            await engine.dispatch("budget.dial", {"target": 0})
+            await engine.step()
+            assert engine.budget()["reason"] == "minimum remaining allowance reached"
+            assert len(runtime.turns) == 2
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
 def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
     async def verify():
         clock = Clock()
@@ -346,6 +390,9 @@ def test_budget_pause_gates_operator_assignments_but_keeps_human_inbox(tmp_path)
             await engine.step()
             assert [entry[0] for entry in runtime.turns] == ["strategist"]
             assert (await engine.dispatch("seat.status", {"seat": "formatter"}))["state"] == "budget-paused"
+            activity = await engine.dispatch("inbox.activity", {})
+            assert activity["working"] == ["strategist"] and activity["budget_waiting"] == 1
+            assert activity["queued"] == 0
             assert (await engine.dispatch("message.list", {"seat": "formatter"}))[0]["state"] == "queued"
             await engine.dispatch("budget.resume", {})
             await engine.step()

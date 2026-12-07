@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import os
 import socket
 import sys
 from pathlib import Path
@@ -137,13 +138,11 @@ def _parser() -> argparse.ArgumentParser:
     _action(commands, "status", "status", "Show project status")
     inspect = _action(commands, "inspect", "inspect", "Inspect a seat's resolved configuration")
     inspect.add_argument("seat")
-    inspect.add_argument("--factory", type=Path, help="Factory TOML path for offline inspection")
-    inspect.add_argument("--project", type=Path, help="Project TOML path for offline inspection")
+    server.add_config_arguments(inspect)
     prompt = _action(commands, "prompt", "prompt.inspect", "Show the assembled base prompt and its source layers")
     prompt.add_argument("seat", nargs="?", help="Show all declared seats when omitted")
     prompt.add_argument("--format", choices=("layers", "raw", "json"), default="layers")
-    prompt.add_argument("--factory", type=Path, help="Factory TOML path for offline inspection")
-    prompt.add_argument("--project", type=Path, help="Project TOML path for offline inspection")
+    server.add_config_arguments(prompt)
 
     _seat_actions(commands)
     _task_actions(commands)
@@ -191,25 +190,37 @@ def main(argv: list[str] | None = None) -> int:
         if options.operation == "prompt.inspect" and options.format == "raw" and options.seat is None:
             raise ValueError("Select one seat when exporting a raw base prompt")
         if options.operation == "validate":
-            project = config.load(options.factory, options.project)
+            project = config.load_project(options.factory, options.project)
             result = {
                 "project": project.name,
                 "repository": str(project.repository),
                 "factory": project.factory,
                 "factory_version": project.factory_version,
+                "factory_path": str(project.factory_path),
+                "project_path": str(project.project_path),
+                "state_dir": str(server.state_directory(options.state_dir, project=project.project_path)),
                 "seats": list(project.seats),
             }
-        elif options.operation in {"inspect", "prompt.inspect"} and (options.factory is not None or options.project is not None):
-            project = config.load(options.factory or Path("factory.toml"), options.project or Path("project.toml"))
-            result = project.inspect_prompts(options.seat)
-            if options.operation == "inspect":
-                result = result[0] | {"tools": operations.native_tools(project.seats[options.seat])}
         else:
-            args = {
-                key: value for key, value in vars(options).items()
-                if key not in {"operation", "state_dir", "format"} and value is not None
-            }
-            result = request(server.state_directory(options.state_dir), options.operation, args)
+            override = options.state_dir is not None or bool(os.environ.get("TINYRIG_STATE_DIR"))
+            discovered = None if override else config.discover_project()
+            state = server.state_directory(options.state_dir, project=discovered)
+            if options.operation in {"inspect", "prompt.inspect"} and (
+                options.factory is not None or options.project is not None
+                or (discovered is not None and not (state / server.SOCKET_NAME).exists())
+            ):
+                project = config.load_project(options.factory, options.project)
+                result = project.inspect_prompts(options.seat)
+                if options.operation == "inspect":
+                    result = result[0] | {"tools": operations.native_tools(project.seats[options.seat])}
+            else:
+                if discovered is None and not override:
+                    raise ValueError("No TinyRig project found here. Run from a project folder or pass --state-dir PATH.")
+                args = {
+                    key: value for key, value in vars(options).items()
+                    if key not in {"operation", "state_dir", "format"} and value is not None
+                }
+                result = request(state, options.operation, args)
         print_result(options, result)
     except (ValueError, OSError) as error:
         print(f"tinyrig: {error}", file=sys.stderr)
