@@ -52,11 +52,23 @@ def test_generated_codex_profile(tmp_path):
     }
 
 
+@pytest.mark.parametrize("auth_mode", [None, "chatgpt", "apiKey"])
+def test_compaction_override_is_scoped_to_api_key_threads(tmp_path, auth_mode):
+    manager = seat("manager")
+    runtime = codex.CodexRuntime(tmp_path / "codex", tmp_path / "seats", {"manager": manager}, None, None)
+    runtime.auth_mode = auth_mode
+    config = runtime._thread_params(manager)["config"]
+    if auth_mode == "apiKey":
+        assert config["model_auto_compact_token_limit"] == 180_000
+    else:
+        assert "model_auto_compact_token_limit" not in config
+
+
 @pytest.mark.skipif(
     not os.environ.get("TINYRIG_NATIVE_PROBE") or shutil.which("codex") is None,
     reason="set TINYRIG_NATIVE_PROBE=1 to run the installed Codex against a local test provider",
 )
-def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider):
+def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeypatch):
     def ping_reply(n):
         if n in (1, 3):
             return {
@@ -66,6 +78,7 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider):
         return None
 
     native_provider.response_item = ping_reply
+    native_provider.requires_openai_auth = True
     owned = tmp_path / "owned"
     owned.mkdir()
     manager = seat("manager", model="gpt-5.3-codex", write=(owned,))
@@ -87,6 +100,11 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider):
 
     async def run():
         runtime = codex.CodexRuntime(tmp_path / "codex", cwd, {manager.name: manager}, event, tool)
+        runtime.home.mkdir(mode=0o700)
+        (runtime.home / "auth.json").write_text(
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"tinyrig-local-test-key"}', encoding="utf-8",
+        )
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         native_tools = [{
             "name": "tinyrig_ping", "description": "Check the TinyRig tool bridge",
             "inputSchema": {"type": "object", "properties": {"value": {"type": "string"}},
@@ -94,6 +112,8 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider):
         }]
         await runtime.open()
         try:
+            assert runtime.auth_mode == "apiKey"
+            assert await runtime.limits() == {}
             thread_id = await runtime.start(manager, native_tools, 1)
             first = await runtime.turn(manager, thread_id, "TinyRig protocol probe", writable=True)
             result = await asyncio.wait_for(listeners["completed"].get(), 8)

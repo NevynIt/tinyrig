@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -106,8 +107,6 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
 
 
 def test_allowance_floor_blocks_all_new_turns_with_override_or_unknown_telemetry(tmp_path):
-    from dataclasses import replace
-
     async def verify():
         pilot = replace(project(), budget=BudgetPolicy(minimum_remaining=52))
         engine = Engine(pilot, tmp_path / "floor.db", Clock())
@@ -136,6 +135,34 @@ def test_allowance_floor_blocks_all_new_turns_with_override_or_unknown_telemetry
             engine.emit("account/rateLimits/updated", reading)
             await engine.step()
             assert runtime.turns[-1][0] == "strategist"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_api_key_admits_assignments_without_chatgpt_allowance(tmp_path):
+    class ApiRuntime(Runtime):
+        auth_mode = "apiKey"
+
+        async def limits(self):
+            return {}
+
+    async def verify():
+        engine = Engine(project(), tmp_path / "api.db", Clock())
+        runtime = ApiRuntime(engine)
+        await engine.open(runtime)
+        try:
+            await created_task(engine)
+            await engine.dispatch("budget.pause", {})
+            await engine.step()
+            assert not runtime.turns
+            await engine.dispatch("budget.resume", {})
+            await engine.step()
+            assert runtime.turns[-1][0] == "formatter"
+            assert engine.budget()["reason"] == "pacing disabled"
+            engine.project = replace(engine.project, budget=BudgetPolicy(minimum_remaining=52))
+            assert engine.budget()["admission_stopped"]
         finally:
             await engine.close()
 
@@ -194,15 +221,18 @@ def test_rotation_preserves_queued_messages_and_switches_only_on_success(tmp_pat
             await engine.tool(thread, "tinyrig_task_start", {"id": task}, turn)
             engine.emit("thread/tokenUsage/updated", {
                 "threadId": thread,
-                "tokenUsage": {"last": {"totalTokens": 65}, "total": {"totalTokens": 5000}, "modelContextWindow": 100},
+                "tokenUsage": {"last": {"totalTokens": 95}, "total": {"totalTokens": 5000}, "modelContextWindow": 100},
             })
             await engine.step()
             status = await engine.dispatch("seat.status", {"seat": "formatter"})
-            assert status["context_occupancy"] == 0.65 and status["rotation"] == "pending"
+            assert status["context_occupancy"] == 0.95 and status["rotation"] is None
             await runtime.complete(thread, turn)
             await engine.step()
             assert len(runtime.turns) == 1
-            _, _, human_turn, _, _ = (await wake(engine, runtime, "formatter"))
+            reset = await engine.dispatch("context.rotate", {"seat": "formatter"})
+            assert reset["rotation"] == "pending"
+            _, continuing_thread, human_turn, _, _ = await wake(engine, runtime, "formatter")
+            assert continuing_thread == thread
             await engine.tool(thread, "tinyrig_task_submit", {"id": task, "evidence": "Representative check passed"}, human_turn)
             await runtime.complete(thread, human_turn)
             await engine.step()
@@ -232,6 +262,38 @@ def test_rotation_preserves_queued_messages_and_switches_only_on_success(tmp_pat
                 await engine.tool(thread, "tinyrig_message_send", {"recipient": "strategist", "body": "old"}, handover[2])
         finally:
             await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_upgrade_requires_confirmation_for_legacy_pending_rotation(tmp_path):
+    async def verify():
+        database = tmp_path / "upgrade.db"
+        engine = Engine(project(), database, Clock())
+        with engine.db:
+            engine.db.execute("UPDATE seats SET thread='old-thread', generation=1 WHERE name='formatter'")
+            engine.db.execute("INSERT INTO rotations (seat,phase) VALUES ('formatter','pending')")
+        await engine.close()
+
+        upgraded = Engine(project(), database, Clock())
+        runtime = Runtime(upgraded)
+        await upgraded.open(runtime)
+        try:
+            await upgraded.step()
+            assert not runtime.turns
+            status = await upgraded.dispatch("seat.status", {"seat": "formatter"})
+            assert status["thread"] == "old-thread" and status["rotation"] == "failed"
+            await upgraded.dispatch("context.rotate", {"seat": "formatter"})
+        finally:
+            await upgraded.close()
+
+        restarted = Engine(project(), database, Clock())
+        try:
+            await restarted.open(Runtime(restarted))
+            status = await restarted.dispatch("seat.status", {"seat": "formatter"})
+            assert status["rotation"] == "pending"
+        finally:
+            await restarted.close()
 
     asyncio.run(verify())
 

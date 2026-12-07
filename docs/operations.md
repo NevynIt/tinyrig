@@ -34,11 +34,20 @@ The foreground demo prints its Inbox address and state directory. Use `operator`
 | Project `[project]` | Name, pinned factory name/version, repository path, project instructions, Inbox seat, Project Manager seat |
 | Project `[paths]`, `[seats.NAME]` | Named repository-relative directories. Each seat selects its template, supplies its required parameters, and may narrow grants and add its own instructions |
 | Both `[watchdog]` | `enabled`, `interval_minutes`. The default interval is 30 minutes |
-| Both `[context]` | `warning_threshold`, `rotation_threshold`, `checkpoint_threshold` as occupancy fractions |
 | Both `[budget]` | `enabled`, `pacing`, `remaining_at_reset`, `tolerance`, `max_concurrent`, `minimum_remaining`, `auto_redeem_reset` |
 | Both `[tasks]` | `max_active_per_seat`, `require_acceptance` |
 
 Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, and `git_commit`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
+
+The stock factory provides Strategist, Project Manager, Architect, Researcher, Documentation, Implementer, Testing, Builder and Integrator. A project can also declare these optional seats.
+
+| Template | Judgment | Project binding |
+| --- | --- | --- |
+| `ux` | Usability and recovery across software and physical controls | `ux_path` for UX work |
+| `reviewer` | Independent judgment on a scoped claim or change | The standard interface, module, integration, documentation and test paths |
+| `hardware_evidence` | What operator-run bench checks actually establish | `evidence_path` for bench records |
+
+Use separate writable directories for seats that own different work. Documentation can request a concept illustration from an operator with image tools and verify the returned asset before publishing it.
 
 ### Inspect every prompt layer
 
@@ -80,11 +89,14 @@ Keep the Inbox on loopback. For access from a phone or another computer on your 
 
 Use a private state directory outside the project repository. Back up the project database and native Codex home together. The database holds seats, tasks, messages, handovers, and settings. The native home holds login and conversation history. The TOML files remain authoritative for definitions.
 
+For API-key mode, use Codex's `login --with-api-key` with `CODEX_HOME` pointing to the instance's `STATE_DIR/codex`. Prepare the instance with the service script first. Supply the key through standard input and start or restart the service after login. TinyRig reads the authentication mode from Codex at startup. [Codex authentication](https://learn.chatgpt.com/docs/app-server#authentication-modes)
+
 ## Recover and manage resources
 
 - **Watchdog.** `tinyrig watchdog status` shows the interval and last reminder. Outstanding tasks can prompt the Project Manager to check a dormant owner. A quiet team with nothing actionable stays idle.
-- **Budget.** `tinyrig budget status` reports allowance, window reset, pace, and reserve. `budget pause` holds discretionary work, `budget resume` restores pacing, and `budget resume --override` deliberately bypasses pacing. The optional `minimum_remaining` guard holds all new turns at or below its percentage in any current window and when fresh allowance data is unavailable. It also applies during an override. Give it headroom for unfinished turns and other apps sharing the account.
-- **Context.** `tinyrig context status` shows current occupancy and pending rotations. `context rotate SEAT` uses the next safe assignment boundary. At an agreed stalled checkpoint use `--checkpoint`. Messages stay with the seat. `context history SEAT` shows generations and the handover.
+- **Budget.** `tinyrig budget status` reports allowance, window reset, pace, and reserve for ChatGPT sign-in. API-key sessions use the configured concurrency cap and skip ChatGPT allowance pacing. `budget pause` holds discretionary work in either mode. With ChatGPT sign-in, `budget resume` restores pacing and `budget resume --override` bypasses it. A positive `minimum_remaining` holds all new turns at or below its percentage in any current window and when fresh allowance data is unavailable. Use zero for ordinary API-key operation. The guard applies during an override. Give it headroom for unfinished turns and other apps sharing the account.
+- **Context.** Seats keep the same native thread through assignments and compaction. With ChatGPT sign-in, Codex chooses when to compact. With API-key login, TinyRig sets Codex's native auto-compaction trigger to 180,000 tokens on start and resume. This is a compaction trigger. An individual request can exceed it. `tinyrig context status` shows occupancy for visibility. Legacy `[context]` thresholds are accepted and ignored. [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)
+- **Fresh thread.** Use `tinyrig context rotate SEAT` for a deliberate reset at the next safe assignment boundary. At an agreed stalled checkpoint use `--checkpoint`. The new thread receives a short handover and messages stay with the seat. `context history SEAT` shows generations and the handover. On upgrade, pending rotations from the old policy that could have been automatic are marked failed. Reissue a request you still want.
 - **Restart.** The server resumes the same native thread IDs. Deliveries without known completion become uncertain. Review effects before retrying. An active native turn blocks retry until it can safely resume. Work never becomes accepted solely because a turn disappeared.
 - **Native history.** Stop the service. In an empty directory outside your checkouts, run `CODEX_HOME=STATE_DIR/codex codex resume THREAD_ID --cd "$PWD" -a never` over SSH under the service account. Inspect the history without submitting a turn, close the client, then restart TinyRig. This workflow was verified with the native terminal client. Direct desktop attachment to the private managed App Server remains unverified. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
 

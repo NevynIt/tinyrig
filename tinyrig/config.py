@@ -76,13 +76,6 @@ class WatchdogPolicy:
 
 
 @dataclass(frozen=True)
-class ContextPolicy:
-    warning_threshold: float = 0.40
-    rotation_threshold: float = 0.50
-    checkpoint_threshold: float = 0.75
-
-
-@dataclass(frozen=True)
 class BudgetPolicy:
     enabled: bool = True
     pacing: str = "linear"
@@ -105,7 +98,6 @@ class Project:
     inbox_seat: str
     manager_seat: str
     watchdog: WatchdogPolicy
-    context: ContextPolicy
     budget: BudgetPolicy
     max_active_per_seat: int
 
@@ -391,10 +383,10 @@ def load(factory_path: Path, project_path: Path) -> Project:
         raise ValueError("the Project Manager is the distinct and sole task-management seat")
 
     watchdog = policy(factory, definition, "watchdog", WatchdogPolicy())
-    context = policy(factory, definition, "context", ContextPolicy())
-    thresholds = {key: number(value, f"context.{key}", 0.01, 1) for key, value in context.items()}
-    if not thresholds["warning_threshold"] < thresholds["rotation_threshold"] < thresholds["checkpoint_threshold"]:
-        raise ValueError("context thresholds must increase from warning to rotation to checkpoint")
+    # Accept legacy occupancy settings so existing project files can still load.
+    legacy_context = {"warning_threshold", "rotation_threshold", "checkpoint_threshold"}
+    table(factory.get("context", {}), "factory context", legacy_context)
+    table(definition.get("context", {}), "project context", legacy_context)
     budget = policy(factory, definition, "budget", BudgetPolicy())
     if budget["pacing"] != "linear" or budget["auto_redeem_reset"] is not False:
         raise ValueError("only linear budget pacing and manual account resets are supported")
@@ -408,7 +400,6 @@ def load(factory_path: Path, project_path: Path) -> Project:
         seats, inbox, manager,
         WatchdogPolicy(boolean(watchdog["enabled"], "watchdog.enabled"),
                        number(watchdog["interval_minutes"], "watchdog.interval_minutes", 0.01, 1440)),
-        ContextPolicy(**thresholds),
         BudgetPolicy(enabled=boolean(budget["enabled"], "budget.enabled"),
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
                      tolerance=number(budget["tolerance"], "budget.tolerance", 0, 25),

@@ -7,6 +7,7 @@ import json
 import logging
 import sqlite3
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import files, gitops, governor, operations
@@ -57,6 +58,12 @@ class Engine:
         await self.runtime.open()
         self.connected = True
         with self.db:
+            if not self.store.setting("manual_context_rotation", False):
+                self.db.execute("""
+                    UPDATE rotations SET phase='failed', error='Legacy pending rotation. Request a reset to proceed.'
+                    WHERE phase='pending' AND checkpoint=0
+                """)
+                self.store.save_setting("manual_context_rotation", True)
             self.db.execute("""
                 UPDATE messages SET state='uncertain', error='Runtime stopped before reporting completion'
                 WHERE state IN ('dispatching', 'delivered')
@@ -128,6 +135,8 @@ class Engine:
 
     def budget(self):
         policy = self.project.budget
+        if getattr(self.runtime, "auth_mode", None) == "apiKey":
+            policy = replace(policy, enabled=False)
         status = governor.budget_status(
             policy, self.store.setting("allowance", {}), self.now(),
             paused=self.store.setting("budget_paused", False),
@@ -171,15 +180,15 @@ class Engine:
                    AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1""", (manager,),
             ).fetchone()
             if attention and not pending:
-                seats = [self.seat_status(name) for name in self.project.seats]
+                seats = [self.store.seat(name) for name in self.project.seats]
                 self.store.enqueue("tinyrig", manager,
-                    "Watchdog. Verify progress on these existing authorized tasks and address gaps.\n"
+                    "Watchdog. These approved tasks may need attention. Follow up where an owner needs evidence, a decision, or help with a blocker.\n"
                     + json.dumps({
                         "needs_attention": attention[:40], "assignments": assignments[:40],
                         "working": [seat["name"] for seat in seats if seat["state"] == "working"],
-                        "rotation_or_errors": [
-                            {"seat": seat["name"], "state": seat["state"], "rotation": seat["rotation"]}
-                            for seat in seats if seat["rotation"] or seat["state"] in {"error", "offline"}
+                        "seat_errors": [
+                            {"seat": seat["name"], "state": seat["state"]}
+                            for seat in seats if seat["state"] in {"error", "offline"}
                         ],
                         "budget": self.budget()["reason"],
                     }), kind="watchdog")
@@ -193,17 +202,9 @@ class Engine:
         if rotation and rotation["error"]:
             row["rotation_error"] = rotation["error"]
         row["context_occupancy"] = None
-        row["context_advice"] = None
         if row["context_window"] and row["used_tokens"] is not None:
             usage = row["used_tokens"] / row["context_window"]
             row["context_occupancy"] = round(usage, 4)
-            policy = self.project.context
-            if usage >= policy.checkpoint_threshold:
-                row["context_advice"] = "seek a safe checkpoint"
-            elif usage >= policy.rotation_threshold:
-                row["context_advice"] = "rotate at a safe boundary"
-            elif usage >= policy.warning_threshold:
-                row["context_advice"] = "keep the next assignment small"
         row["queued"] = len(self.store.queued(name))
         return row
 
@@ -525,8 +526,6 @@ class Engine:
         name = row["name"]
         with self.db:
             self.db.execute("UPDATE seats SET used_tokens=?, context_window=? WHERE name=?", (used, window, name))
-            if used / window >= self.project.context.rotation_threshold:
-                self.db.execute("INSERT OR IGNORE INTO rotations (seat,phase) VALUES (?,'pending')", (name,))
 
     async def finish_turn(self, row, turn):
         thread, turn_id, name = row["thread"], turn["id"], row["name"]

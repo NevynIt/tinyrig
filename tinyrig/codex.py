@@ -100,6 +100,7 @@ class CodexRuntime:
         self.event = event
         self.tool = tool
         self.executable = executable
+        self.auth_mode: str | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
         self._tool_tasks: set[asyncio.Task] = set()
@@ -134,6 +135,8 @@ class CodexRuntime:
             await self._send({"method": "initialized"})
             config = (await self._call("config/read", {"cwd": str(self.cwd)}))["config"]
             self._verify_config(config)
+            account = (await self._call("account/read", {"refreshToken": False})).get("account")
+            self.auth_mode = account["type"] if account else None
         except BaseException:
             await self.close()
             raise
@@ -211,6 +214,8 @@ class CodexRuntime:
             params["model"] = seat.model
         if seat.effort:
             params["config"]["model_reasoning_effort"] = seat.effort
+        if self.auth_mode == "apiKey":
+            params["config"]["model_auto_compact_token_limit"] = 180_000
         return params
 
     def _bind(self, seat: SeatSpec, response: dict) -> dict:
@@ -269,6 +274,8 @@ class CodexRuntime:
         self._seat_by_thread.pop(thread, None)
 
     async def limits(self) -> dict:
+        if self.auth_mode == "apiKey":
+            return {}
         return await self._call("account/rateLimits/read", None)
 
     async def _send(self, message: dict) -> None:

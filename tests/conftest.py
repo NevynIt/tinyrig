@@ -50,6 +50,7 @@ def native_provider(monkeypatch):
     with ThreadingHTTPServer(('127.0.0.1', 0), CaptureProvider) as provider:
         provider.captures = []
         provider.response_item = lambda _: None
+        provider.requires_openai_auth = False
         worker = threading.Thread(target=provider.serve_forever, daemon=True)
         worker.start()
         render = codex.render_config
@@ -62,7 +63,7 @@ name = "TinyRig protocol capture"
 base_url = "http://127.0.0.1:{port}"
 wire_api = "responses"
 supports_websockets = false
-requires_openai_auth = false
+requires_openai_auth = {str(provider.requires_openai_auth).lower()}
 request_max_retries = 0
 stream_max_retries = 0
 '''
