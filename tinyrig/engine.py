@@ -998,7 +998,10 @@ class Engine:
                 return result
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)
-            case "seat.list" | "context.status":
+            case "seat.list":
+                return [self.seat_status(seat.name) | {"template": seat.template, "capabilities": sorted(seat.capabilities)}
+                        for seat in self.project.seats.values()]
+            case "context.status":
                 return [self.seat_status(seat) for seat in self.project.seats]
             case "seat.status":
                 return self.seat_status(name)

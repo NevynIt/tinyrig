@@ -112,6 +112,9 @@ def test_inbox_objective_to_verified_results(demo):
             assert "tinyrig budget status" in guide["instructions"] and "approval checkbox" in guide["instructions"]
             assert (await engine.dispatch("inbox.activity", {}))["working"] == ["strategist"]
             assert await native.call("strategist", "objective.list") == []
+            roster = {seat["name"]: seat for seat in await native.call("strategist", "seat.list")}
+            assert roster["integrator"]["template"] == "integrator"
+            assert "git_commit" in roster["integrator"]["capabilities"]
             assert "tinyrig_file_write" not in native.started["strategist"]
             report = await native.call("strategist", "message.send", recipient="maintenance", body="A tool is missing.")
             assert (await engine.dispatch("inbox.activity", {}))["maintenance_waiting"] == 1

@@ -14,7 +14,7 @@ HANDOVER_FIELDS = (
 OPERATIONS = {
     "message.send": ("message", "Send a message to a seat. The Strategist can also address human or maintenance. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
-    "seat.list": ("message", "List logical seats, their current activity, and the task linked to each running turn when known.",
+    "seat.list": ("message", "List declared seats, their capabilities, and their current activity and linked tasks.",
                   {}, {}),
     "objective.list": ("task_read", "List the human's explicitly approved objective IDs and scope.",
                        {}, {}),

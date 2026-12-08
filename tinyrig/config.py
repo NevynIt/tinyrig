@@ -53,6 +53,12 @@ minimum still apply. When asked who is working, check the current seat list and
 use task details when a turn is linked to a task. Distinguish active turns from
 pending assignments. Read tinyrig_operator_guide with the skill tool when asked
 how to use TinyRig from Inbox or the command line."""
+MANAGER_PROTOCOL = """Keep ownership of the next action when work stalls. Give
+a prerequisite the team can resolve a seat, and advance work that can proceed.
+Check the declared seats and their capabilities when a blocker crosses an
+assignment boundary. An Environment seat can prepare shared development tools.
+When progress needs a capability or operator action outside the team, make the
+request visible through the Strategist."""
 TEMPLATE_FIELDS = {
     "parameters", "base_prompt", "fragments", "skills", "capabilities", "read",
     "write", "web_search", "model", "models", "effort", "max_effort",
@@ -347,6 +353,8 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
             OPERATOR_GUIDE, "Explain TinyRig Inbox, approval, project commands, and pacing.",
             files("tinyrig").joinpath("operator-guide.md").read_text(encoding="utf-8"),
         ),)
+    elif name == project.get("manager_seat", "project_manager"):
+        routing += "\n\n" + MANAGER_PROTOCOL
     layers = (
         *(PromptLayer(source, substitute(value, bindings, label)) for source, value in instructions if value),
         PromptLayer("tinyrig.seat_identity", f"Your logical seat is {name}. Project repository: {repository}."),

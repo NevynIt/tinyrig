@@ -73,6 +73,8 @@ def test_compiles_role_and_provenance(config_files):
     assert alpha.name != project.seats["beta"].name
     assert alpha.write == (project.repository / "modules/a",)
     assert alpha.shell and not project.seats["project_manager"].shell
+    assert "Keep ownership of the next action when work stalls" in project.seats["project_manager"].prompt
+    assert "Keep ownership of the next action when work stalls" not in alpha.prompt
     assert "Implement the module at modules/a." in alpha.prompt
     assert "Own alpha conversion." in alpha.prompt
     assert "Plan and verify work." not in alpha.prompt
