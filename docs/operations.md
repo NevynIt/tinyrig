@@ -118,6 +118,8 @@ The Strategist can send a TinyRig defect or missing capability to `maintenance` 
 
 ## Assign and verify work
 
+The Project Manager or operator can run `tinyrig task close-failed TASK --reason "…"` to close an unsuccessful attempt and release its seat. The task retains its original owner, most recent submitted evidence, and decision history. Dependencies on the failed task stay unsatisfied.
+
 Send a question through Inbox for discussion. Check **Authorize work described in this message** when the wording is ready to turn into a project objective. The service records the approval, and the Strategist routes the objective ID to the Project Manager. The Project Manager breaks it into dependent tasks, assigns each owner, and accepts verified submissions. A finished Codex turn does not complete its task.
 
 | Action | Command |

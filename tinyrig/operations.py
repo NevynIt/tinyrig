@@ -33,6 +33,8 @@ OPERATIONS = {
                     {"id": TEXT}, {"reason": TEXT}),
     "task.reject": ("task_manage", "Return submitted work to its owner with precise rework feedback.",
                     {"id": TEXT, "reason": TEXT}, {}),
+    "task.close-failed": ("task_manage", "Close unsuccessful work permanently, preserve its evidence and owner history, and release the assignment slot.",
+                          {"id": TEXT, "reason": TEXT}, {}),
     "task.start": ("task_report", "Report that you started your assigned task.",
                    {"id": TEXT}, {}),
     "task.stall": ("task_report", "Report a concrete blocker for your started task.",
@@ -77,7 +79,7 @@ OPERATIONS = {
                    {"name": TEXT}, {}),
 }
 
-NATIVE_OPERATIONS = {"tinyrig_" + op.replace(".", "_"): op for op in OPERATIONS}
+NATIVE_OPERATIONS = {"tinyrig_" + op.replace(".", "_").replace("-", "_"): op for op in OPERATIONS}
 
 
 def can_call(seat: SeatSpec, op: str) -> bool:

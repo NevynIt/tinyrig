@@ -761,7 +761,7 @@ class Engine:
         ]
         open_tasks, stalled_tasks = self.db.execute("""
             SELECT COUNT(*), COUNT(CASE WHEN status='stalled' THEN 1 END)
-            FROM tasks WHERE status!='completed'
+            FROM tasks WHERE status NOT IN ('completed', 'failed')
         """).fetchone()
         working = [seat["name"] for seat in seats
                    if seat["state"] == "working" or seat["phase"] == "successor"]
@@ -798,6 +798,21 @@ class Engine:
         rotation = self.store.rotation(name)
         if rotation and rotation["phase"] != "failed":
             raise ValueError(f"{name} is waiting for a context rotation")
+
+    def close_failed_task(self, args, actor):
+        task = self.tasks.get_task(args["id"])
+        owner = self.store.seat(task["owner"])
+        if owner and owner["active_turn"]:
+            raise ValueError(f"Wait for {task['owner']}'s current turn to finish before closing {args['id']}")
+        with self.db:
+            self.db.execute("BEGIN")
+            closed = self.tasks.handle("task.close-failed", args, actor)
+            self.db.execute("""
+                UPDATE messages SET state='cancelled', error='Task closed as failed'
+                WHERE task_id=? AND kind='assignment' AND state IN ('queued', 'failed', 'uncertain')
+            """, (args["id"],))
+            self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{args['id']}",))
+            return closed
 
     def commit_task(self, task_id):
         task = self.tasks.task(self.tasks.get_task(task_id))
@@ -846,6 +861,8 @@ class Engine:
 
     async def handle(self, op, args, actor):
         name = args.get("seat")
+        if op == "task.close-failed":
+            return self.close_failed_task(args, actor)
         if op == "task.assign":
             self.assign_gate(name)
             if "task_report" not in self.project.seats[name].capabilities:

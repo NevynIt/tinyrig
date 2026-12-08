@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS task_history (
 """
 
 ACTIVE = ("assigned", "started", "stalled")
-STATES = ("backlog", *ACTIVE, "submitted", "completed")
+TERMINAL = ("completed", "failed")
+STATES = ("backlog", *ACTIVE, "submitted", *TERMINAL)
 REPORTS = {
     "task.start": ("assigned", "started"),
     "task.stall": ("started", "stalled"),
@@ -154,6 +155,8 @@ class TaskBoard:
                     return self.change_priority(args, actor)
                 case "task.accept" | "task.reject":
                     return self.review(op, args, actor)
+                case "task.close-failed":
+                    return self.close_failed(args, actor)
                 case _:
                     raise ValueError(f"Unknown task board operation {op}")
 
@@ -183,7 +186,9 @@ class TaskBoard:
         return [self.task(row) for row in rows]
 
     def outstanding(self) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM tasks WHERE status != 'completed' ORDER BY priority DESC, seq")
+        rows = self.db.execute(
+            "SELECT * FROM tasks WHERE status NOT IN (?, ?) ORDER BY priority DESC, seq", TERMINAL,
+        )
         return [self.task(row) for row in rows]
 
     def list_tasks(self, status: str | None, seat: str | None) -> list[dict]:
@@ -289,8 +294,8 @@ class TaskBoard:
 
     def change_priority(self, args: dict, actor: str) -> dict:
         row = self.get_task(args.get("id"))
-        if row["status"] == "completed":
-            raise ValueError("Completed tasks cannot be reprioritized")
+        if row["status"] in TERMINAL:
+            raise ValueError("Closed tasks cannot be reprioritized")
         return self.change(row, actor, "prioritize", priority=priority_value(args))
 
     def report(self, op: str, args: dict, actor: str) -> dict:
@@ -324,19 +329,42 @@ class TaskBoard:
         self.send_assignment(task, actor)
         return task
 
+    def close_failed(self, args: dict, actor: str) -> dict:
+        row = self.get_task(args.get("id"))
+        if row["status"] not in {"stalled", "submitted"} and not (
+            row["status"] == "assigned" and row["result"] == "rejected"
+        ):
+            raise ValueError("Only stalled, submitted, or rejected work can be closed as failed")
+        reason = required_text(args, "reason")
+        evidence = row["evidence"]
+        if evidence is None:
+            last = self.db.execute("""
+                SELECT details FROM task_history WHERE task_seq=? AND action='submit' ORDER BY seq DESC LIMIT 1
+            """, (row["seq"],)).fetchone()
+            if last:
+                evidence = json.loads(last["details"]).get("evidence")
+        task = self.change(
+            row, actor, "close-failed", status="failed", result="failed", reason=reason, evidence=evidence,
+            event_details={"previous_status": row["status"], "previous_result": row["result"],
+                           "previous_reason": row["reason"]},
+        )
+        self.enqueue(actor, row["owner"], f"{task['id']} was closed as failed.\n\n{reason}",
+                     task_id=task["id"], kind="result")
+        return task
+
     @staticmethod
     def assert_status(row: sqlite3.Row, expected: str) -> None:
         if row["status"] != expected:
             raise ValueError(f"Task {identifier('T', row['seq'])} is {row['status']}; expected {expected}")
 
-    def change(self, row: sqlite3.Row, actor: str, action: str, **changes) -> dict:
+    def change(self, row: sqlite3.Row, actor: str, action: str, *, event_details: dict | None = None, **changes) -> dict:
         seq = row["seq"]
         now = self.now()
         fields = ", ".join(f"{field} = ?" for field in changes)
         updated = self.db.execute(
             f"UPDATE tasks SET {fields}, updated_at = ? WHERE seq = ? RETURNING *", (*changes.values(), now, seq)
         ).fetchone()
-        self.record(seq, actor, action, now, changes)
+        self.record(seq, actor, action, now, changes | (event_details or {}))
         return self.task(updated)
 
     def record(self, seq: int, actor: str, action: str, now: float, details: dict | None = None) -> None:
