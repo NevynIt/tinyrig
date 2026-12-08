@@ -616,6 +616,7 @@ class Engine:
             rotation = self.store.rotation(actor)
             if rotation and rotation["phase"] == "handover" and op not in {
                 "context.handover", "skill.read", "file.read", "file.list", "task.show", "task.list", "objective.list",
+                "shared.read", "shared.list",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
             if op != "bench.run":
@@ -920,6 +921,16 @@ class Engine:
                 return files.read_file(self.project, self.project.seats[actor], args["path"])
             case "file.write":
                 return self.scoped_write(self.project.seats[actor], args)
+            case "shared.list":
+                return files.list_entries(self.state / "shared", files.shared_path(args["path"], directory=True))
+            case "shared.read":
+                return files.read_text(self.state / "shared", files.shared_path(args["path"]))
+            case "shared.write":
+                relative = files.shared_path(args["path"], owner=actor)
+                return files.write_text(self.state / "shared", relative, args["content"])
+            case "shared.remove":
+                relative = files.shared_path(args["path"], owner=actor)
+                return files.remove_shared_file(self.state / "shared", relative)
             case "bench.list":
                 return [{"name": name, "description": command.description, "timeout": command.timeout,
                          "task": command.task}

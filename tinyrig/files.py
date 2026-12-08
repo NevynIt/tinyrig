@@ -42,8 +42,12 @@ def file_path(project: Project, seat: SeatSpec, path: str, *, write: bool) -> Pa
 
 def read_file(project: Project, seat: SeatSpec, path: str) -> dict:
     relative = file_path(project, seat, path, write=False)
+    return read_text(project.repository, relative)
+
+
+def read_text(root: Path, relative: Path) -> dict:
     try:
-        with directory_fd(project.repository, relative.parts[:-1]) as directory:
+        with directory_fd(root, relative.parts[:-1]) as directory:
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open(relative.name, flags, dir_fd=directory), "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -53,7 +57,7 @@ def read_file(project: Project, seat: SeatSpec, path: str) -> dict:
             raise ValueError("File exceeds the text tool's 64 KiB limit")
         return {"path": relative.as_posix(), "content": content.decode("utf-8")}
     except (OSError, UnicodeError) as exc:
-        raise ValueError(f"Cannot read repository file {relative}: {exc.strerror if isinstance(exc, OSError) else 'not UTF-8'}") from exc
+        raise ValueError(f"Cannot read file {relative}: {exc.strerror if isinstance(exc, OSError) else 'not UTF-8'}") from exc
 
 
 def list_directory(project: Project, seat: SeatSpec, path: str) -> dict:
@@ -63,26 +67,35 @@ def list_directory(project: Project, seat: SeatSpec, path: str) -> dict:
     absolute = project.repository / relative
     if not any(absolute.is_relative_to(root) for root in seat.read + seat.write):
         raise ValueError("Path is outside this seat's allowed directories")
+    return list_entries(project.repository, relative, (project.factory_path, project.project_path))
+
+
+def list_entries(root: Path, relative: Path, excluded=()) -> dict:
+    absolute = root / relative
     try:
-        with directory_fd(project.repository, relative.parts) as directory, os.scandir(directory) as entries:
+        with directory_fd(root, relative.parts) as directory, os.scandir(directory) as entries:
             visible = sorted(
                 (entry.name + ("/" if entry.is_dir(follow_symlinks=False) else ""))
                 for entry in entries
                 if entry.name not in PROTECTED and not entry.is_symlink()
-                and absolute / entry.name not in (project.factory_path, project.project_path)
+                and absolute / entry.name not in excluded
                 and (entry.is_dir(follow_symlinks=False) or entry.is_file(follow_symlinks=False))
             )
     except OSError as exc:
-        raise ValueError(f"Cannot list repository directory {relative}: {exc.strerror}") from exc
+        raise ValueError(f"Cannot list directory {relative}: {exc.strerror}") from exc
     return {"path": relative.as_posix(), "entries": visible[:500], "truncated": len(visible) > 500}
 
 
 def write_file(project: Project, seat: SeatSpec, path: str, content: str) -> dict:
     relative = file_path(project, seat, path, write=True)
+    return write_text(project.repository, relative, content)
+
+
+def write_text(root: Path, relative: Path, content: str) -> dict:
     if not isinstance(content, str) or len(encoded := content.encode("utf-8")) > MAX_FILE:
         raise ValueError("File content must be UTF-8 text up to 64 KiB")
     try:
-        with directory_fd(project.repository, relative.parts[:-1]) as directory:
+        with directory_fd(root, relative.parts[:-1]) as directory:
             mode = 0o644
             try:
                 existing = os.stat(relative.name, dir_fd=directory, follow_symlinks=False)
@@ -106,3 +119,22 @@ def write_file(project: Project, seat: SeatSpec, path: str, content: str) -> dic
     except OSError as exc:
         raise ValueError(f"Cannot write repository file {relative}: {exc.strerror}") from exc
     return {"path": relative.as_posix(), "bytes": len(encoded)}
+
+
+def shared_path(path: str, *, owner: str | None = None, directory: bool = False) -> Path:
+    relative = Path(path)
+    if (relative.is_absolute() or "\0" in path or ".." in relative.parts
+            or PROTECTED.intersection(relative.parts) or (not directory and len(relative.parts) < 2)):
+        raise ValueError("Use a path relative to the project share, starting with the seat name")
+    if owner is not None and relative.parts[0] != owner:
+        raise ValueError("Only the owning seat can change files in this shared directory")
+    return relative
+
+
+def remove_shared_file(root: Path, relative: Path) -> dict:
+    try:
+        with directory_fd(root, relative.parts[:-1]) as directory:
+            os.unlink(relative.name, dir_fd=directory)
+    except OSError as exc:
+        raise ValueError(f"Cannot remove shared file {relative}: {exc.strerror}") from exc
+    return {"path": relative.as_posix()}

@@ -38,6 +38,7 @@ def test_generated_codex_profile(tmp_path):
         "filesystem": {
             ":root": "deny", ":minimal": "read", str(cwd / "implementer"): "read",
             str(cwd / "implementer/scratch"): "write", str(cwd.parent / "toolchains"): "read",
+            str(cwd.parent / "shared"): "read", str(cwd.parent / "shared/implementer"): "write",
             str(contract): "read", str(module): "write",
         },
         "network": {"enabled": False},
@@ -46,6 +47,7 @@ def test_generated_codex_profile(tmp_path):
         "filesystem": {
             ":root": "deny", ":minimal": "read", str(cwd / "implementer"): "read",
             str(cwd / "implementer/scratch"): "write", str(cwd.parent / "toolchains"): "read",
+            str(cwd.parent / "shared"): "read", str(cwd.parent / "shared/implementer"): "write",
             str(contract): "read", str(module): "read",
         },
         "network": {"enabled": False},

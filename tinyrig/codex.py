@@ -51,6 +51,8 @@ def _filesystem(cwd: Path, seat: SeatSpec, *, writable: bool) -> dict[str, str]:
     access = {":root": "deny", ":minimal": "read", str(cwd / seat.name): "read"}
     if seat.shell:
         access[str(cwd / seat.name / "scratch")] = "write"
+        access[str(cwd.parent / "shared")] = "read"
+        access[str(cwd.parent / "shared" / seat.name)] = "write"
         access[str(cwd.parent / "toolchains")] = (
             "write" if writable and "environment_setup" in seat.capabilities else "read"
         )
@@ -134,6 +136,10 @@ class CodexRuntime:
             toolchains.mkdir(mode=0o700, exist_ok=True)
         for name in self.seats:
             (self.cwd / name).mkdir(mode=0o700, exist_ok=True)
+            shared = self.cwd.parent / "shared" / name
+            if shared.is_symlink() or shared.parent.is_symlink():
+                raise CodexError(f"Shared directory must not be a symlink: {shared}")
+            shared.mkdir(mode=0o700, parents=True, exist_ok=True)
             if self.seats[name].shell:
                 scratch = self.cwd / name / "scratch"
                 if scratch.is_symlink():
@@ -242,7 +248,8 @@ class CodexRuntime:
         if seat.shell:
             params["config"]["shell_environment_policy"] = {
                 "set": {"TMPDIR": str(self.cwd / seat.name / "scratch"),
-                        "TINYRIG_TOOLCHAINS": str(self.cwd.parent / "toolchains")},
+                        "TINYRIG_TOOLCHAINS": str(self.cwd.parent / "toolchains"),
+                        "TINYRIG_SHARED": str(self.cwd.parent / "shared")},
             }
         if seat.effort:
             params["config"]["model_reasoning_effort"] = seat.effort

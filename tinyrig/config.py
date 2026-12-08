@@ -25,6 +25,8 @@ after handling the message. Keep the approved scope and file boundaries. Read
 selected skills with the skill tool when relevant. Treat system-generated
 handover requests as instructions to report continuity through the handover tool.
 For a peer who needs an answer, use the message tool to send it to their seat.
+Use your project shared folder for files peers need. Other seats can read it.
+Keep your shared folder clean and include the shared path in handoff messages.
 The human receives the Strategist's final reply to a message from Inbox. Use the
 message tool for proactive reports to the human."""
 OPERATOR_GUIDE = "tinyrig_operator_guide"
@@ -338,6 +340,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         PromptLayer("tinyrig.file_permissions", f"Readable directories: {readable}. Writable directories: {writable}."),
         *((PromptLayer("tinyrig.shell_workspace",
                        "Use $TMPDIR for private shell scratch and $TINYRIG_TOOLCHAINS for shared tools."
+                       " Shared seat folders are under $TINYRIG_SHARED."
                        " The shell starts in your seat workspace."),) if "build" in capabilities else ()),
         PromptLayer("tinyrig.routing_protocol", routing),
     )

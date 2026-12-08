@@ -92,6 +92,8 @@ In `tinyrig inspect SEAT`, `tools` lists the TinyRig operations registered with 
 
 Use the template's `base_prompt` to describe the judgment the profession owns. Keep project facts and local responsibilities in `project.toml`. Put the particular behavior, commands, and evidence needed for acceptance in the assignment or its check script. When a handoff crosses a seat boundary, put the result and the reason it matters in the message itself.
 
+Every seat has a folder at `shared/SEAT` in the project state directory outside Git. Seats can read one another’s shared files and manage their own folders. Use `$TINYRIG_SHARED/SEAT` from the shell or the shared file tools from any seat. Put the file there, send its path with the handoff, and clean it up when the team no longer needs it. Keep unfinished work in private scratch.
+
 The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
 
 ## Assign and verify work
