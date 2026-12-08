@@ -286,11 +286,12 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     return app
 
 
-async def start_inbox(project: str, port: int, password: str, dispatch: Dispatch) -> web.AppRunner:
+async def start_inbox(project: str, port: int, password: str, dispatch: Dispatch, *,
+                      host: str = "127.0.0.1") -> web.AppRunner:
     runner = web.AppRunner(create_inbox(project, password, dispatch), access_log=None)
     await runner.setup()
     try:
-        await web.TCPSite(runner, host="127.0.0.1", port=port).start()
+        await web.TCPSite(runner, host=host, port=port).start()
     except BaseException:
         await runner.cleanup()
         raise

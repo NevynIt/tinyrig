@@ -98,6 +98,29 @@ Set `assert_dtr = true` for a device that waits for the serial host. TinyRig req
 
 Restart to load the registry. Rotate an existing Hardware Testing conversation once when adding the bench capability to a deployed factory, so Codex receives the new tools. Check the command list with `tinyrig inspect hardware_testing` while the service is running.
 
+### Run the whole factory in a container
+
+On Linux with rootless Podman, run `tinyrig container prepare` from your project. TinyRig builds a project image with Python, Git, Codex, and Bubblewrap. To initialize a fresh instance with an existing Codex login, add `--auth-file PATH/TO/auth.json`. A prepared state directory can keep its own login across container restarts.
+
+The prepare command prints the path to the private `container.toml`. Add packages under `packages` and rerun prepare to install them in the image. Select any USB devices needed by the factory by physical port and allowed IDs. Set `serial = true` for a port that should also expose its current serial interface.
+
+```toml
+packages = ["openocd", "usbutils"]
+
+[usb.target]
+path = "3-1"
+ids = ["2e8a:0003"]
+serial = true
+
+[usb.probe]
+path = "3-2"
+ids = ["2e8a:000c"]
+```
+
+Run `tinyrig container start` in the same folder. Regular TinyRig commands still work there. Set `TINYRIG_INBOX_PASSWORD` before starting to publish Inbox on host loopback. `tinyrig stop` stops the container and preserves the workspace and state. If a board changes USB modes, stop and start the container after the change so Podman maps the new device node.
+
+The project and private state are the host directories mounted in the container. TinyRig still gives each Codex seat its configured file and network permissions. USB commands in `bench.toml` now run inside the container against the devices you selected. The Linux service account still needs permission to open those devices. If access is granted through a supplementary group, set `keep_groups = true` and use the `crun` runtime, for example `runtime = "/usr/bin/crun"` in `container.toml`.
+
 ### Inspect every prompt layer
 
 `tinyrig inspect SEAT` returns the assembled replacement base prompt and each ordered layer with its source. Add `--factory PATH --project PATH` to compile the same information offline. Role prompt, factory culture and protocol, selected fragments, project instructions, seat instructions, logical identity and file boundaries, and TinyRig's routing protocol are shown separately. Selected skills have their own instructions and load on demand. The native tool list, sandbox, model and effort are independent controls. Incoming messages, approved task details, and a structured handover, when applicable, are added at runtime.

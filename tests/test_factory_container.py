@@ -1,0 +1,66 @@
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tinyrig import config, factory_container, server, usb
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_factory_container_launch_mounts_only_project_state_and_selected_usb(tmp_path, monkeypatch):
+    repo = tmp_path / "project"
+    shutil.copytree(ROOT / "examples/two-modules", repo)
+    shutil.copyfile(ROOT / "factory.toml", repo / "factory.toml")
+    project = config.load(repo / "factory.toml", repo / "project.toml")
+    state = tmp_path / "state"
+    server.prepare_state(state, repo)
+    settings = factory_container.load_settings(state, prepare=True)
+    assert (state / "container.toml").stat().st_mode & 0o777 == 0o600
+    settings["usb"] = {"target": {"path": "3-1", "ids": ["2e8a:0003"]}}
+    devices = []
+
+    def resolve_device(name, port):
+        devices.append((name, port.path, port.ids))
+        return Path("/dev/bus/usb/003/012")
+
+    monkeypatch.setattr(usb, "device_node", resolve_device)
+    monkeypatch.setattr(factory_container, "podman", lambda _: ["podman"])
+    launches = []
+
+    def launch(args):
+        import socket
+
+        launches.extend(args)
+        with socket.socket(socket.AF_UNIX) as control:
+            control.bind(str(state / server.SOCKET_NAME))
+
+    monkeypatch.setattr(factory_container, "run_podman", launch)
+    monkeypatch.setenv("TINYRIG_INBOX_PASSWORD", "test-inbox-password")
+    factory_container.start(settings, state, project, 9876)
+    assert devices == [("target", "3-1", ("2e8a:0003",))]
+    assert {arg for arg in launches if arg.startswith("--volume=")} == {
+        f"--volume={repo}:{repo}:rw", f"--volume={state}:/var/lib/tinyrig:rw",
+    }
+    assert [arg for arg in launches if arg.startswith("--device=")] == [
+        "--device=/dev/bus/usb/003/012:/dev/bus/usb/003/012:rw",
+    ]
+    assert "--publish=127.0.0.1:9876:8765" in launches
+    assert "test-inbox-password" not in launches
+    assert {"--read-only", "--cap-drop=ALL", f"--user={os.getuid()}:{os.getgid()}"} <= set(launches)
+
+
+def test_factory_container_device_selection_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(usb, "SYSFS", tmp_path)
+    settings = {"usb": {"probe": {"path": "3-2", "ids": ["2e8a:000c"]}}}
+    with pytest.raises(ValueError, match="no available device at 3-2"):
+        factory_container.selected_usb(settings)
+    port = tmp_path / "3-2"
+    port.mkdir()
+    for field, value in (("idVendor", "2e8a"), ("idProduct", "0003"), ("busnum", "3"),
+                         ("devnum", "12"), ("dev", "189:267")):
+        (port / field).write_text(value)
+    with pytest.raises(ValueError, match="unexpected device 2e8a:0003"):
+        factory_container.selected_usb(settings)

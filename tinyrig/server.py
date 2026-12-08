@@ -133,6 +133,7 @@ async def serve(
     password: str | None = None,
     port: int = 8765,
     executable: str = "codex",
+    inbox_host: str = "127.0.0.1",
 ) -> None:
     prepare_state(state, project.repository)
     socket_path = state / SOCKET_NAME
@@ -141,10 +142,10 @@ async def serve(
             if (state / name).is_symlink():
                 raise ValueError(f"TinyRig state path must not be a symlink: {state / name}")
         _remove_stale_socket(socket_path)
-        await _run(project, state, socket_path, password=password, port=port, executable=executable)
+        await _run(project, state, socket_path, password=password, port=port, executable=executable, inbox_host=inbox_host)
 
 
-async def _run(project, state, socket_path, *, password, port, executable):
+async def _run(project, state, socket_path, *, password, port, executable, inbox_host):
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     engine = Engine(project, state / "project.db")
@@ -166,8 +167,8 @@ async def _run(project, state, socket_path, *, password, port, executable):
             loop.add_signal_handler(signum, stopping.set)
         await engine.open(runtime)
         if password:
-            inbox = await start_inbox(project.name, port, password, engine.dispatch)
-            LOG.info("Inbox listening on http://127.0.0.1:%s", port)
+            inbox = await start_inbox(project.name, port, password, engine.dispatch, host=inbox_host)
+            LOG.info("Inbox listening on http://%s:%s", inbox_host, port)
         control = await asyncio.start_unix_server(connected, path=socket_path, limit=MAX_REQUEST)
         socket_path.chmod(0o600)
         LOG.info("TinyRig ready at %s", socket_path)
@@ -212,6 +213,7 @@ def add_server_arguments(parser: argparse.ArgumentParser, state_default=None) ->
     add_config_arguments(parser)
     add_state_argument(parser, state_default)
     parser.add_argument("--inbox-port", type=int, default=8765, help="Loopback Inbox port (default 8765)")
+    parser.add_argument("--inbox-host", default="127.0.0.1", help="Inbox bind address (loopback by default)")
     parser.add_argument("--codex", default="codex", help="Codex CLI executable (default codex)")
 
 
@@ -225,7 +227,7 @@ def run(args: argparse.Namespace) -> int:
         project = config.load_project(args.factory, args.project)
         asyncio.run(serve(
             project, state_directory(args.state_dir, project=project.project_path),
-            password=password, port=args.inbox_port, executable=args.codex,
+            password=password, port=args.inbox_port, executable=args.codex, inbox_host=args.inbox_host,
         ))
         return 0
     except KeyboardInterrupt:

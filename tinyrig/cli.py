@@ -8,7 +8,7 @@ import socket
 import sys
 from pathlib import Path
 
-from . import config, operations, server
+from . import config, factory_container, operations, server
 
 TASK_LOG_FIELDS = ("event_id", "task_id", "objective_id", "timestamp", "actor", "action", "details")
 
@@ -137,6 +137,16 @@ def _parser() -> argparse.ArgumentParser:
     server.add_config_arguments(validate)
     start = _action(commands, "start", "start", "Run the service in the foreground")
     server.add_server_arguments(start, state_default=argparse.SUPPRESS)
+    container = commands.add_parser("container", help="Prepare and run the factory in rootless Podman")
+    container_actions = container.add_subparsers(required=True)
+    prepare = _action(container_actions, "prepare", "container.prepare", "Build this project's factory image")
+    container_start = _action(container_actions, "start", "container.start", "Start a prepared factory container")
+    for action in (prepare, container_start):
+        server.add_config_arguments(action)
+        server.add_state_argument(action, default=argparse.SUPPRESS)
+    prepare.add_argument("--codex-bin", type=Path, help="Use a locally installed standalone Codex binary")
+    prepare.add_argument("--auth-file", type=Path, help="Initialize this project's Codex login from an existing auth.json")
+    container_start.add_argument("--inbox-port", type=int, default=8765, help="Publish Inbox on this host loopback port")
     _action(commands, "stop", server.SHUTDOWN, "Stop the service")
     _action(commands, "status", "status", "Show project status")
     inspect = _action(commands, "inspect", "inspect", "Inspect a seat's resolved configuration")
@@ -195,6 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     if options.operation == "start":
         return server.run(options)
     try:
+        if options.operation in {"container.prepare", "container.start"}:
+            factory_container.handle(options)
+            return 0
         if options.operation == "prompt.inspect" and options.format == "raw" and options.seat is None:
             raise ValueError("Select one seat when exporting a raw base prompt")
         if options.operation == "validate":

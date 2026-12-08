@@ -3,6 +3,7 @@
 import asyncio
 import fcntl
 import os
+import stat
 import struct
 import termios
 import time
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SYSFS = Path("/sys/bus/usb/devices")
+USBFS = Path("/dev/bus/usb")
 TTY_CLASS = Path("/sys/class/tty")
 CAPTURE_LIMIT = 32 * 1024
 
@@ -21,6 +23,37 @@ class Port:
     path: str
     baud: int | None
     assert_dtr: bool = False
+    ids: tuple[str, ...] = ()
+
+
+def device_node(name: str, port: Port) -> Path:
+    device = SYSFS / port.path
+    try:
+        vendor, product, bus, address, number = (
+            (device / field).read_text().strip()
+            for field in ("idVendor", "idProduct", "busnum", "devnum", "dev")
+        )
+        if f"{vendor}:{product}" not in port.ids:
+            raise ValueError(f"USB port {name} has unexpected device {vendor}:{product}")
+        node = USBFS / f"{int(bus):03d}" / f"{int(address):03d}"
+        info = node.stat(follow_symlinks=False)
+        if not stat.S_ISCHR(info.st_mode) or info.st_rdev != os.makedev(*map(int, number.split(":"))):
+            raise ValueError(f"USB device node for {name} does not match port {port.path}")
+    except FileNotFoundError:
+        raise ValueError(f"USB port {name} has no available device at {port.path}") from None
+    return node
+
+
+def serial_device_nodes(port: Port) -> list[Path]:
+    nodes = []
+    for name in inventory(port)["tty"]:
+        node = Path("/dev") / name
+        number = (TTY_CLASS / name / "dev").read_text().strip()
+        info = node.stat(follow_symlinks=False)
+        if not stat.S_ISCHR(info.st_mode) or info.st_rdev != os.makedev(*map(int, number.split(":"))):
+            raise ValueError(f"Serial device node {name} does not match port {port.path}")
+        nodes.append(node)
+    return nodes
 
 
 def inventory(port: Port) -> dict:
