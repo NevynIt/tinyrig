@@ -86,7 +86,8 @@ description = "Operate a project bench using its existing command-line tools."
 instructions = """
 Use the project bench instructions for tool names, target selection and
 standing authorization. Use the bench tools for registered host commands that
-need device access. Use the CLI's configured authentication and identify
+need device access. Use the shared path handed over by the producer when
+a command accepts a file. Use the CLI's configured authentication and identify
 the target by a stable identifier or verified connection. Check for active
 owners before taking exclusive access. If the CLI or fixture is unavailable,
 record the failing operation and the access or physical step that would unblock
@@ -329,7 +330,8 @@ settle the assigned claim. Use the project's configured bench CLIs through
 the native shell or registered host bench tools. Exercise the supported path
 end to end when the claim depends on it. Use standing authorization or the task
 scope to decide which changes you can make to the identified device. Ask for
-help when access or a physical action needs the operator. Tie your result to
+help from the Project Manager when access blocks work. Involve the operator
+when a physical action needs them. Tie your result to
 the exact candidate, target, setup and observation. Put the verdict and the
 evidence that supports it in your task result, with any part still unverified.
 """

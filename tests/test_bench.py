@@ -53,13 +53,22 @@ def test_architect_can_find_and_read_docs_anywhere_without_a_shell(bench_project
 
 def test_host_command_is_scoped_to_its_seat_and_started_task(bench_project, tmp_path, monkeypatch):
     command = [sys.executable, "-c", "import os; print(os.getenv('SECRET', 'bench ok'))"]
+    read_command = [
+        sys.executable, "-c", "import sys; print(open(sys.argv[1].removeprefix('input:')).read())",
+        "input:{shared_file}",
+    ]
     registry = tmp_path / "bench.toml"
     registry.write_text(
         "[commands.preflight]\ndescription = 'Probe check'\nargv = " + json.dumps(command)
         + "\n[commands.program]\ndescription = 'Program target'\ntask = 'T999'\nargv = " + json.dumps(command)
+        + "\n[commands.file-check]\ndescription = 'Read the shared fixture'\nargv = " + json.dumps(read_command)
     )
     registry.chmod(0o600)
     monkeypatch.setenv("SECRET", "must not pass through")
+    share = tmp_path / "shared/builder"
+    share.mkdir(parents=True)
+    (share / "fixture.txt").write_text("builder output")
+    (share / "outside.txt").symlink_to(registry)
 
     async def workflow():
         engine = Engine(bench_project, tmp_path / "project.db", now=lambda: 1000)
@@ -89,8 +98,25 @@ def test_host_command_is_scoped_to_its_seat_and_started_task(bench_project, tmp_
                 await native.call("hardware_testing", "bench.run", id=task_id, name="program")
             result = await native.call("hardware_testing", "bench.run", id=task_id, name="preflight")
             assert result == {"exit_code": 0, "output": "bench ok\n", "timed_out": False, "truncated": False}
+            entries = await native.call("hardware_testing", "bench.list")
+            assert next(item for item in entries if item["name"] == "file-check")["accepts_shared_file"]
+            with pytest.raises(ValueError, match="requires"):
+                await native.call("hardware_testing", "bench.run", id=task_id, name="file-check")
+            with pytest.raises(ValueError, match="does not accept"):
+                await native.call("hardware_testing", "bench.run", id=task_id, name="preflight",
+                                  shared_file="builder/fixture.txt")
+            with pytest.raises(ValueError, match="relative"):
+                await native.call("hardware_testing", "bench.run", id=task_id, name="file-check",
+                                  shared_file="builder/../../bench.toml")
+            with pytest.raises(OSError):
+                await native.call("hardware_testing", "bench.run", id=task_id, name="file-check",
+                                  shared_file="builder/outside.txt")
+            result = await native.call("hardware_testing", "bench.run", id=task_id, name="file-check",
+                                       shared_file="builder/fixture.txt")
+            assert result["exit_code"] == 0 and result["output"] == "builder output\n"
             task = await engine.dispatch("task.show", {"id": task_id})
             assert [event["action"] for event in task["history"][-2:]] == ["bench.run", "bench.result"]
+            assert task["history"][-1]["details"]["shared_file"] == "builder/fixture.txt"
         finally:
             await engine.close()
 

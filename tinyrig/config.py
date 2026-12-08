@@ -25,15 +25,21 @@ after handling the message. Keep the approved scope and file boundaries. Read
 selected skills with the skill tool when relevant. Treat system-generated
 handover requests as instructions to report continuity through the handover tool.
 For a peer who needs an answer, use the message tool to send it to their seat.
-Use your project shared folder for files peers need. Other seats can read it.
-Keep your shared folder clean and include the shared path in handoff messages.
+The team owns approved work and its handoffs. Use the available tools and
+shared folders to pass work directly between seats. Keep your share tidy and
+send peers the path and result they need to act. Shared folders follow seat
+ownership, so task write scopes cover repository edits only.
 The human receives the Strategist's final reply to a message from Inbox. Use the
 message tool for proactive reports to the human."""
 OPERATOR_GUIDE = "tinyrig_operator_guide"
 INBOX_PROTOCOL = """Ask for approval in plain language. State what work the
 person would be authorizing and ask them to use the Inbox approval checkbox
 when ready. Inbox creates the objective ID. Carry it internally to the Project
-Manager once approved. When asked about budget, explain the runtime's read-only
+Manager once approved. Keep routine file transfers, tool use and follow-up
+with the team. Bring the operator decisions and actions that genuinely require
+their authority or physical presence. If access blocks the team, have the
+Project Manager identify the smallest missing capability.
+When asked about budget, explain the runtime's read-only
 snapshot and the reason work is waiting. The operator controls pacing. A pacing
 override applies to the project's queue, and account limits and the protected
 minimum still apply. When asked who is working, check the current seat list and

@@ -635,14 +635,18 @@ class Engine:
                 raise ValueError(f"This host bench command is registered for {command.task}")
             if self.bench_running:
                 raise ValueError("Another host bench command is running")
+            shared_file = args.get("shared_file")
+            details = {"name": args["name"]}
+            if shared_file is not None:
+                details["shared_file"] = shared_file
             with self.db:
-                self.tasks.record(task["seq"], actor, "bench.run", self.now(), {"name": args["name"]})
+                self.tasks.record(task["seq"], actor, "bench.run", self.now(), details)
             self.bench_running = True
         receipt = {"error": "Interrupted"}
         try:
-            result = await bench.run(command, self.state)
+            result = await bench.run(command, self.state, shared_file)
             receipt = {key: value for key, value in result.items() if key != "output"}
-        except (OSError, asyncio.CancelledError) as error:
+        except (OSError, ValueError, asyncio.CancelledError) as error:
             receipt = {"error": str(error) or "Cancelled"}
             raise
         finally:
@@ -650,7 +654,7 @@ class Engine:
                 self.bench_running = False
                 with self.db:
                     self.tasks.record(task["seq"], actor, "bench.result", self.now(),
-                                      {"name": args["name"], **receipt})
+                                      details | receipt)
                 self.wake.set()
         return result
 
@@ -933,7 +937,7 @@ class Engine:
                 return files.remove_shared_file(self.state / "shared", relative)
             case "bench.list":
                 return [{"name": name, "description": command.description, "timeout": command.timeout,
-                         "task": command.task}
+                         "task": command.task, "accepts_shared_file": command.accepts_shared_file}
                         for name, command in self.bench_commands.items()]
             case "git.commit":
                 return await self.commit_scoped(actor, args)
