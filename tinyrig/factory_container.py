@@ -104,9 +104,14 @@ def prepare(settings: dict, state: Path, codex_bin: Path | None, auth_file: Path
             install.extend(("nodejs", "npm"))
             codex_setup = f"RUN npm install -g @openai/codex@{version}"
         else:
-            shutil.copyfile(codex_bin, context / "codex")
-            (context / "codex").chmod(0o755)
-            codex_setup = "COPY codex /usr/local/bin/codex"
+            binary = codex_bin.resolve()
+            host = binary.with_name("codex-code-mode-host")
+            if not host.is_file():
+                raise ValueError(f"Use a standalone Codex distribution with its companion binary at {host}")
+            for source, name in ((binary, "codex"), (host, host.name)):
+                shutil.copyfile(source, context / name)
+                (context / name).chmod(0o755)
+            codex_setup = "COPY codex codex-code-mode-host /usr/local/bin/"
         (context / "Containerfile").write_text(f'''\
 FROM {base}
 USER root

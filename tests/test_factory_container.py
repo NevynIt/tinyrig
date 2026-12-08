@@ -64,3 +64,22 @@ def test_factory_container_device_selection_fails_closed(tmp_path, monkeypatch):
         (port / field).write_text(value)
     with pytest.raises(ValueError, match="unexpected device 2e8a:0003"):
         factory_container.selected_usb(settings)
+
+
+def test_factory_container_packages_the_standalone_codex_tool_host(tmp_path, monkeypatch):
+    codex = tmp_path / "codex"
+    tool_host = codex.with_name("codex-code-mode-host")
+    codex.write_bytes(b"CLI")
+    tool_host.write_bytes(b"tool host")
+    monkeypatch.setattr(factory_container, "podman", lambda _: ["podman"])
+    monkeypatch.setattr(factory_container, "requires", lambda _: [])
+    contexts = []
+
+    def build(args):
+        context = Path(args[-1])
+        contexts.append((context.joinpath("codex").read_bytes(), context.joinpath(tool_host.name).read_bytes()))
+        assert "COPY codex codex-code-mode-host /usr/local/bin/" in (context / "Containerfile").read_text()
+
+    monkeypatch.setattr(factory_container, "run_podman", build)
+    factory_container.prepare({}, tmp_path, codex, None)
+    assert contexts == [(b"CLI", b"tool host")]
