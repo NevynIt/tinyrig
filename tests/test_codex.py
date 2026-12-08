@@ -14,7 +14,7 @@ from tinyrig import codex
 
 def seat(name, **options):
     return SimpleNamespace(**{
-        "name": name, "read": (), "write": (), "web_search": False,
+        "name": name, "read": (), "write": (), "web_search": False, "text_only_root": None,
         "shell": False, "model": None, "effort": None,
         "prompt": f"TinyRig replacement for {name}.", **options,
     })

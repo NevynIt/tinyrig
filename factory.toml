@@ -81,6 +81,43 @@ instructions = "A reproducible receipt ties the recipe and meaningful output to 
 description = "Assemble accepted components and verify the assembled result."
 instructions = "Verify behavior at the entry point an actual caller uses. When a substitute path is useful for diagnosis, state which part of the composed behavior it establishes."
 
+[skills.bench_cli]
+description = "Operate a project bench using its existing command-line tools."
+instructions = """
+Use the project bench instructions for tool names, target selection and
+standing authorization. Use the bench tools for registered host commands that
+need device access. Use the CLI's configured authentication and identify
+the target by a stable identifier or verified connection. Check for active
+owners before taking exclusive access. If the CLI or fixture is unavailable,
+record the failing operation and the access or physical step that would unblock
+it. Keep temporary output and captures in the assigned evidence directory.
+"""
+
+[skills.firmware_recovery]
+description = "Verify firmware changes, persistent state and recovery on the target."
+instructions = """
+A useful firmware receipt ties the candidate artifact to the intended board
+across application, bootloader and normal boot. For authorized changes, know
+which firmware or settings can change and how the project restores them.
+Check available readback and functional readiness. Use a distinctive starting
+value when testing persistence or restoration. If a write is interrupted,
+inspect the resulting state before deciding whether to retry or recover.
+Verify the restored state through the target after a rollback.
+"""
+
+[skills.bench_measurement]
+description = "Correlate a controlled input with a measured device response."
+instructions = """
+Choose a source and an independent observation point appropriate to the
+claim. Use the project's available protocol, browser, audio, optical or
+electrical tools. For load and reconnect tests, include a fresh working
+stimulus and check the paths that should remain unaffected. When a physical
+step needs the operator, arm capture first and give them a clear ready signal,
+one action and what to observe. Leave enough capture time for their response.
+Tie timestamps or sequence markers to the same run and distinguish a reported
+physical observation from a measured transfer.
+"""
+
 # Templates use the Codex account's default model. A deployment can pin a model
 # and an override allowlist in a template.
 [templates.strategist]
@@ -126,7 +163,7 @@ owner can stand behind the result and what callers can rely on when it fails.
 fragments = ["bounded_work"]
 skills = ["contract_design"]
 capabilities = ["message", "task_read", "task_report", "file_read", "file_write"]
-read = ["${documentation}", "${interfaces}"]
+read = ["."]
 write = ["${interfaces}"]
 effort = "medium"
 max_effort = "high"
@@ -267,6 +304,26 @@ read = ["${interfaces}", "${documentation}", "${evidence_path}"]
 write = ["${evidence_path}"]
 effort = "low"
 max_effort = "medium"
+
+[templates.hardware_testing]
+parameters = ["bench_path", "evidence_path"]
+base_prompt = """
+Own verification on the real device. Choose the simplest experiment that can
+settle the assigned claim. Use the project's configured bench CLIs through
+the native shell or registered host bench tools. Exercise the supported path
+end to end when the claim depends on it. Use standing authorization or the task
+scope to decide which changes you can make to the identified device. Ask for
+help when access or a physical action needs the operator. Tie your result to
+the exact candidate, target, setup and observation. Put the verdict and the
+evidence that supports it in your task result, with any part still unverified.
+"""
+fragments = ["bounded_work"]
+skills = ["acceptance_testing", "bench_cli", "firmware_recovery", "bench_measurement"]
+capabilities = ["message", "task_read", "task_report", "file_read", "file_write", "build", "bench"]
+read = ["${interfaces}", "${documentation}", "${build}", "${bench_path}", "${evidence_path}"]
+write = ["${evidence_path}"]
+effort = "medium"
+max_effort = "high"
 
 [templates.ux]
 parameters = ["ux_path"]

@@ -10,7 +10,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import files, gitops, governor, operations
+from . import bench, files, gitops, governor, operations
 from .codex import CodexError
 from .config import Project, boolean, integer, number
 from .store import Store
@@ -27,6 +27,12 @@ class Engine:
     def __init__(self, project: Project, database: Path, now=time.time):
         self.project = project
         self.now = now
+        self.state = database.parent
+        self.bench_commands = (
+            bench.load(self.state, project.repository)
+            if any("bench" in seat.capabilities for seat in project.seats.values()) else {}
+        )
+        self.bench_running = False
         self.store = Store(database, list(project.seats), now, str(project.repository))
         self.db = self.store.db
         self.tasks = TaskBoard(
@@ -609,14 +615,43 @@ class Engine:
             actor = row["name"]
             rotation = self.store.rotation(actor)
             if rotation and rotation["phase"] == "handover" and op not in {
-                "context.handover", "skill.read", "file.read", "task.show", "task.list", "objective.list",
+                "context.handover", "skill.read", "file.read", "file.list", "task.show", "task.list", "objective.list",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
-            result = await self.handle(op, args, actor)
-            if op == "message.send" and args["recipient"] == ADMIN:
-                self.explicit_replies.add((thread, turn))
-            self.wake.set()
-            return result
+            if op != "bench.run":
+                result = await self.handle(op, args, actor)
+                if op == "message.send" and args["recipient"] == ADMIN:
+                    self.explicit_replies.add((thread, turn))
+                self.wake.set()
+                return result
+            task = self.tasks.get_task(args["id"])
+            if task["owner"] != actor or task["status"] != "started":
+                raise ValueError("A started task assigned to this seat is required")
+            command = self.bench_commands.get(args["name"])
+            if command is None:
+                raise ValueError("Unknown host bench command. Use the bench list tool.")
+            if command.task is not None and command.task != args["id"]:
+                raise ValueError(f"This host bench command is registered for {command.task}")
+            if self.bench_running:
+                raise ValueError("Another host bench command is running")
+            with self.db:
+                self.tasks.record(task["seq"], actor, "bench.run", self.now(), {"name": args["name"]})
+            self.bench_running = True
+        receipt = {"error": "Interrupted"}
+        try:
+            result = await bench.run(command, self.state)
+            receipt = {key: value for key, value in result.items() if key != "output"}
+        except (OSError, asyncio.CancelledError) as error:
+            receipt = {"error": str(error) or "Cancelled"}
+            raise
+        finally:
+            async with self.lock:
+                self.bench_running = False
+                with self.db:
+                    self.tasks.record(task["seq"], actor, "bench.result", self.now(),
+                                      {"name": args["name"], **receipt})
+                self.wake.set()
+        return result
 
     async def dispatch(self, op: str, args: dict, actor: str = ADMIN):
         if actor != ADMIN:
@@ -792,7 +827,11 @@ class Engine:
                         "budget": self.budget(), "watchdog": self.watchdog()}
             case "inspect":
                 self.seat(name)
-                return self.project.inspect(name) | {"tools": operations.native_tools(self.project.seats[name])}
+                seat = self.project.seats[name]
+                result = self.project.inspect(name) | {"tools": operations.native_tools(seat)}
+                if "bench" in seat.capabilities:
+                    result["bench_commands"] = {key: value.description for key, value in self.bench_commands.items()}
+                return result
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)
             case "seat.list" | "context.status":
@@ -875,10 +914,16 @@ class Engine:
                     if skill.name == args["name"]:
                         return {"name": skill.name, "instructions": skill.instructions}
                 raise ValueError("Skill is not selected for this seat")
+            case "file.list":
+                return files.list_directory(self.project, self.project.seats[actor], args["path"])
             case "file.read":
                 return files.read_file(self.project, self.project.seats[actor], args["path"])
             case "file.write":
                 return self.scoped_write(self.project.seats[actor], args)
+            case "bench.list":
+                return [{"name": name, "description": command.description, "timeout": command.timeout,
+                         "task": command.task}
+                        for name, command in self.bench_commands.items()]
             case "git.commit":
                 return await self.commit_scoped(actor, args)
             case _:

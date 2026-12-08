@@ -49,7 +49,7 @@ def _quote(value: str | Path) -> str:
 
 def _filesystem(cwd: Path, seat: SeatSpec, *, writable: bool) -> dict[str, str]:
     access = {":root": "deny", ":minimal": "read", str(cwd / seat.name): "read"}
-    access.update(dict.fromkeys(map(str, seat.read), "read"))
+    access.update(dict.fromkeys((str(path) for path in seat.read if path != seat.text_only_root), "read"))
     access.update(dict.fromkeys(map(str, seat.write), "write" if writable else "read"))
     return access
 

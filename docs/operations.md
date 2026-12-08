@@ -39,7 +39,9 @@ TinyRig searches upward from your current directory and stops at the nearest Git
 | Both `[budget]` | `enabled`, `pacing`, `remaining_at_reset`, `tolerance`, `max_concurrent`, `minimum_remaining`, `auto_redeem_reset` |
 | Both `[tasks]` | `max_active_per_seat`, `require_acceptance` |
 
-Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, and `git_commit`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
+Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, and `bench`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
+
+The stock Architect can browse and read project files wherever they are kept, including firmware and hardware docs. `read = ["."]` grants this coverage through the text tools on seats without a native shell. Protected paths, the active factory and project files, and symlinks are excluded. The Architect writes within the configured interface directory. Projects can narrow the read grant in the seat definition.
 
 The stock factory provides Strategist, Project Manager, Architect, Researcher, Documentation, Implementer, Testing, Builder and Integrator. A project can also declare these optional seats.
 
@@ -48,8 +50,24 @@ The stock factory provides Strategist, Project Manager, Architect, Researcher, D
 | `ux` | Usability and recovery across software and physical controls | `ux_path` for UX work |
 | `reviewer` | Independent judgment on a scoped claim or change | The standard interface, module, integration, documentation and test paths |
 | `hardware_evidence` | What operator-run bench checks actually establish | `evidence_path` for bench records |
+| `hardware_testing` | Run and verify tests on real devices | `bench_path` for procedures and test scripts, `evidence_path` for output, and `build` for candidate artifacts |
 
 Use separate writable directories for seats that own different work. Documentation can request a concept illustration from an operator with image tools and verify the returned asset before publishing it.
+
+### Give Hardware Testing access to the bench
+
+Hardware Testing has native shell tools plus host bench tools by default. Use the shell for project-local checks. Register commands that need physical device access in a private `bench.toml` in the state directory shown by `tinyrig validate`. Save it as the service operator with mode `0600`. Define the commands for the hardware connected to that host.
+
+```toml
+[commands.swd-preflight]
+description = "Discover the connected target over SWD without programming it"
+argv = ["/usr/bin/openocd", "-c", "gdb_port disabled", "-c", "tcl_port disabled", "-c", "telnet_port disabled", "-f", "interface/cmsis-dap.cfg", "-f", "target/rp2040.cfg", "-c", "init", "-c", "targets", "-c", "shutdown"]
+timeout = 20
+```
+
+The seat discovers registered commands and invokes them by name on a started task it owns. The service uses the fixed argument list and its existing device permissions. Each run returns the exit status and up to 32 KiB of output, and adds a receipt to the task history. Add `task = "T004"` to bind a command to a particular task. For reset, programming and recovery, use trusted commands or scripts outside the project that check the fixture and target before acting. Choose a stable artifact path for a programming command and keep scripts and debugger configurations out of seat-writable directories. Keep the fixture's allowed operations and evidence in the bench instructions.
+
+Restart to load the registry. Rotate an existing Hardware Testing conversation once when adding the bench capability to a deployed factory, so Codex receives the new tools. Check the command list with `tinyrig inspect hardware_testing` while the service is running.
 
 ### Inspect every prompt layer
 

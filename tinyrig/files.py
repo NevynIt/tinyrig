@@ -56,6 +56,27 @@ def read_file(project: Project, seat: SeatSpec, path: str) -> dict:
         raise ValueError(f"Cannot read repository file {relative}: {exc.strerror if isinstance(exc, OSError) else 'not UTF-8'}") from exc
 
 
+def list_directory(project: Project, seat: SeatSpec, path: str) -> dict:
+    relative = Path(path)
+    if relative.is_absolute() or "\0" in path or ".." in relative.parts or PROTECTED.intersection(relative.parts):
+        raise ValueError("Use an allowed repository-relative directory")
+    absolute = project.repository / relative
+    if not any(absolute.is_relative_to(root) for root in seat.read + seat.write):
+        raise ValueError("Path is outside this seat's allowed directories")
+    try:
+        with directory_fd(project.repository, relative.parts) as directory, os.scandir(directory) as entries:
+            visible = sorted(
+                (entry.name + ("/" if entry.is_dir(follow_symlinks=False) else ""))
+                for entry in entries
+                if entry.name not in PROTECTED and not entry.is_symlink()
+                and absolute / entry.name not in (project.factory_path, project.project_path)
+                and (entry.is_dir(follow_symlinks=False) or entry.is_file(follow_symlinks=False))
+            )
+    except OSError as exc:
+        raise ValueError(f"Cannot list repository directory {relative}: {exc.strerror}") from exc
+    return {"path": relative.as_posix(), "entries": visible[:500], "truncated": len(visible) > 500}
+
+
 def write_file(project: Project, seat: SeatSpec, path: str, content: str) -> dict:
     relative = file_path(project, seat, path, write=True)
     if not isinstance(content, str) or len(encoded := content.encode("utf-8")) > MAX_FILE:

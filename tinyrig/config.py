@@ -13,7 +13,7 @@ from typing import Any
 
 CAPABILITIES = frozenset({
     "message", "task_read", "task_report", "task_manage",
-    "file_read", "file_write", "build", "web_search", "git_commit",
+    "file_read", "file_write", "build", "web_search", "git_commit", "bench",
 })
 PROTECTED = frozenset({".git", ".codex", ".agents", ".aws", ".tinyrig"})
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
@@ -75,6 +75,7 @@ class SeatSpec:
     effort: str = "low"
     parameters: dict[str, str] = field(default_factory=dict)
     prompt_layers: tuple[PromptLayer, ...] = ()
+    text_only_root: Path | None = None
 
     @property
     def shell(self) -> bool:
@@ -203,10 +204,10 @@ def load_toml(path: Path) -> dict:
     return values
 
 
-def directory(repository: Path, value: str, label: str) -> Path:
+def directory(repository: Path, value: str, label: str, *, allow_root: bool = False) -> Path:
     relative = Path(value)
     if (
-        relative.is_absolute() or not relative.parts or ".." in relative.parts
+        relative.is_absolute() or (not relative.parts and not (allow_root and value == ".")) or ".." in relative.parts
         or PROTECTED.intersection(relative.parts)
     ):
         raise ValueError(f"{label}: expected an unprotected repository-relative directory, got {value!r}")
@@ -252,7 +253,8 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
 
     def directories(values, access):
         return tuple(dict.fromkeys(
-            directory(repository, substitute(value, bindings, label), f"{label}.{access}")
+            directory(repository, substitute(value, bindings, label), f"{label}.{access}",
+                      allow_root=access == "read" and "build" not in allowed)
             for value in strings(values, f"{label}.{access}")
         ))
 
@@ -327,6 +329,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         name, template_name, "\n\n".join(layer.text for layer in layers),
         seat_skills, capabilities,
         grants["read"], grants["write"], use_web, model, effort, parameters, layers,
+        text_only_root=repository if repository in grants["read"] else None,
     )
 
 
