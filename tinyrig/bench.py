@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import files, usb
-from .config import NAME, integer, string, strings, table
+from .config import NAME, boolean, integer, string, strings, table
 
 OUTPUT_LIMIT = 32 * 1024
 SHARED_FILE = "{shared_file}"
@@ -80,14 +80,17 @@ def load(state: Path, repository: Path) -> Registry:
         label = f"bench USB port {name}"
         if NAME.fullmatch(name) is None:
             raise ValueError(f"{label}: use lowercase letters, digits, underscores or hyphens")
-        spec = table(spec, label, {"path", "baud"})
+        spec = table(spec, label, {"path", "baud", "assert_dtr"})
         path = string(spec.get("path"), f"{label}.path")
         if re.fullmatch(r"[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*", path) is None:
             raise ValueError(f"{label}: use a Linux physical USB path such as 3-1.2")
         baud = spec.get("baud")
         if baud is not None and (type(baud) is not int or baud <= 0 or not hasattr(termios, f"B{baud}")):
             raise ValueError(f"{label}: baud must be a supported serial rate")
-        ports[name] = usb.Port(path, baud)
+        assert_dtr = boolean(spec.get("assert_dtr", False), f"{label}.assert_dtr")
+        if assert_dtr and baud is None:
+            raise ValueError(f"{label}: assert_dtr requires a serial rate")
+        ports[name] = usb.Port(path, baud, assert_dtr)
     return Registry(commands, ports)
 
 

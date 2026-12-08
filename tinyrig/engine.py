@@ -983,7 +983,8 @@ class Engine:
             case "bench.inspect":
                 return bench.inspect(self.bench_command(args["name"]))
             case "bench.devices":
-                return {name: usb.inventory(port) | {"baud": port.baud} for name, port in self.bench.ports.items()}
+                return {name: usb.inventory(port) | {"baud": port.baud, "assert_dtr": port.assert_dtr}
+                        for name, port in self.bench.ports.items()}
             case "git.commit":
                 return await self.commit_scoped(actor, args)
             case _:

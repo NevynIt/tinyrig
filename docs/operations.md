@@ -94,6 +94,8 @@ baud = 115200
 
 The `path` is the Linux USB topology name in `/sys/bus/usb/devices`, which stays the same when the device reconnects to that port. The service account needs permission to open the corresponding tty. Hardware Testing can capture separately or pass the named port to a registered command that should run while serial is being captured. TinyRig timestamps command output and serial events in Unix seconds and records reconnects. A device without a tty can still appear in the port inventory.
 
+Set `assert_dtr = true` for a device that waits for the serial host. TinyRig requests DTR each time it opens the port and records successful assertion or an open error.
+
 Restart to load the registry. Rotate an existing Hardware Testing conversation once when adding the bench capability to a deployed factory, so Codex receives the new tools. Check the command list with `tinyrig inspect hardware_testing` while the service is running.
 
 ### Inspect every prompt layer

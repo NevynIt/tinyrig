@@ -219,3 +219,29 @@ def test_usb_inventory_only_shows_ttys_on_the_configured_port(tmp_path, monkeypa
     current = usb.inventory(usb.Port("3-1.2", 115200))
     assert current["vid_pid"] == "1234:abc0" and current["tty"] == ["ttyACM0"]
     assert usb.inventory(usb.Port("3-1.4", None))["vid_pid"] is None
+
+
+def test_serial_dtr_is_asserted_at_port_open(tmp_path, monkeypatch):
+    import os
+    import pty
+    import struct
+    import termios
+
+    master, slave = pty.openpty()
+    try:
+        device = os.fstat(slave).st_rdev
+        tty_class = tmp_path / "ttyACM0"
+        tty_class.mkdir()
+        (tty_class / "dev").write_text(f"{os.major(device)}:{os.minor(device)}\n")
+        requests = []
+        with monkeypatch.context() as patches:
+            patches.setattr(usb, "TTY_CLASS", tmp_path)
+            patches.setattr(usb, "inventory", lambda _: {"tty": ["ttyACM0"]})
+            patches.setattr(usb.os, "open", lambda *args: os.dup(slave))
+            patches.setattr(usb.fcntl, "ioctl", lambda fd, op, request: requests.append((op, request)))
+            for _ in range(2):
+                usb.close_port(usb.open_port(usb.Port("3-1", 115200, assert_dtr=True)))
+        assert requests == [(termios.TIOCMBIS, struct.pack("i", termios.TIOCM_DTR))] * 2
+    finally:
+        os.close(slave)
+        os.close(master)

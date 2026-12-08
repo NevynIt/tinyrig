@@ -1,7 +1,9 @@
 """Inventory and capture from configured physical Linux USB ports."""
 
 import asyncio
+import fcntl
 import os
+import struct
 import termios
 import time
 import tty
@@ -18,6 +20,7 @@ CAPTURE_LIMIT = 32 * 1024
 class Port:
     path: str
     baud: int | None
+    assert_dtr: bool = False
 
 
 def inventory(port: Port) -> dict:
@@ -51,6 +54,8 @@ def open_port(port: Port):
         settings[2] |= termios.CLOCAL | termios.CREAD
         settings[4] = settings[5] = getattr(termios, f"B{port.baud}")
         termios.tcsetattr(fd, termios.TCSANOW, settings)
+        if port.assert_dtr:
+            fcntl.ioctl(fd, termios.TIOCMBIS, struct.pack("i", termios.TIOCM_DTR))
         return fd, name, previous
     except (OSError, ValueError, termios.error):
         os.close(fd)
@@ -94,7 +99,7 @@ async def capture(port: Port, seconds: int, finished: asyncio.Event | None = Non
                         record("open_error", error=last_error)
                 if connection is not None:
                     last_error = None
-                    record("connected", tty=connection[1])
+                    record("connected", tty=connection[1], dtr_asserted=port.assert_dtr or None)
             if connection is not None:
                 try:
                     data = os.read(connection[0], 4096)
