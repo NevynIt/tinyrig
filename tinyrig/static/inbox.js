@@ -14,6 +14,8 @@ const status = document.querySelector("#status");
 const localTime = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
 let pendingRefresh;
 let activityRequest = 0;
+let lastMessageId = historyPane.lastElementChild?.dataset.messageId ?? "0";
+let loadingSnapshot = false;
 
 for (const [panel, other] of [[activityPanel, budgetPanel], [budgetPanel, activityPanel]]) {
   panel.querySelector("summary").addEventListener("click", () => {
@@ -40,8 +42,7 @@ function scrollToLatest() {
 }
 
 async function loadNewMessages() {
-  const after = historyPane.lastElementChild?.dataset.messageId ?? "0";
-  const response = await fetch(`/messages?after=${after}`);
+  const response = await fetch(`messages?after=${lastMessageId}`);
   if (!response.ok) {
     throw new Error("Could not refresh messages.");
   }
@@ -53,6 +54,7 @@ async function loadNewMessages() {
   const incoming = document.createElement("template");
   incoming.innerHTML = markup;
   localizeTimes(incoming.content);
+  lastMessageId = incoming.content.lastElementChild.dataset.messageId;
   historyPane.querySelector(".empty")?.remove();
   historyPane.append(incoming.content);
   if (atBottom) {
@@ -64,7 +66,7 @@ async function loadActivity() {
   const version = ++activityRequest;
   let activity;
   try {
-    const response = await fetch("/activity");
+    const response = await fetch("activity");
     if (!response.ok) {
       throw new Error("Could not load seat activity.");
     }
@@ -79,6 +81,38 @@ async function loadActivity() {
   if (activity.details !== activityList.innerHTML) {
     activityList.innerHTML = activity.details;
   }
+}
+
+async function showSnapshot(event) {
+  event.preventDefault();
+  if (loadingSnapshot) return;
+  const link = event.currentTarget;
+  loadingSnapshot = true;
+  status.textContent = "";
+  try {
+    const response = await fetch(link.href);
+    if (!response.ok) {
+      throw new Error("Could not load this overview.");
+    }
+    const incoming = document.createElement("template");
+    incoming.innerHTML = await response.text();
+    const snapshot = incoming.content.firstElementChild;
+    localizeTimes(snapshot);
+    historyPane.querySelector("." + link.dataset.snapshot)?.remove();
+    historyPane.querySelector(".empty")?.remove();
+    historyPane.append(snapshot);
+    activityPanel.open = false;
+    snapshot.focus({preventScroll: true});
+    snapshot.scrollIntoView({block: "start"});
+  } catch {
+    status.textContent = "Could not load this overview.";
+  } finally {
+    loadingSnapshot = false;
+  }
+}
+
+for (const link of activityPanel.querySelectorAll("[data-snapshot]")) {
+  link.addEventListener("click", showSnapshot);
 }
 
 function refresh() {
@@ -143,7 +177,7 @@ form.addEventListener("submit", async (event) => {
   status.textContent = "";
   let sent = false;
   try {
-    const response = await fetch("/messages", {
+    const response = await fetch("messages", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({body: message.value, authorize: authorize.checked}),

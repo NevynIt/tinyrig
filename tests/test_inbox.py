@@ -27,6 +27,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
                         {"name": "usb_host", "template": "implementer", "task_id": "T012", "title": "Check USB reconnect"},
                     ],
                     "budget_waiting": 1, "unavailable": 0, "open_tasks": 2, "stalled_tasks": 1,
+                    "maintenance_waiting": 1,
                 }
             if operation in {"budget.status", "budget.dial"}:
                 return {"speed_position": details.get("speed", 50), "reason": "stopped by operator",
@@ -49,7 +50,9 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert response.status == 200
             page = await response.text()
             assert "Project &amp; partner" in page
-            assert 'id="theme"' in page and 'src="/inbox-theme.js"' in page
+            assert 'href="task-summary">Tell me more</a>' in page
+            assert 'href="objectives">Objectives</a>' in page
+            assert 'id="theme"' in page and 'src="inbox-theme.js"' in page
             assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
             assert calls == [("inbox.history", {}, "human"), ("inbox.activity", {}, "human")]
             for headers, expected in ((None, 401), (AUTH, 200)):
@@ -59,6 +62,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert activity["dots"].count("seat-dot") == 2
             assert "T012 · Check USB reconnect" in activity["details"]
             assert "1 seat waiting on budget" in activity["details"] and "1 task stalled" in activity["details"]
+            assert "1 report awaiting maintenance" in activity["details"]
             assert (await client.get("/inbox.css", headers=AUTH)).content_type == "text/css"
             assert (await client.get("/inbox.js", headers=AUTH)).content_type == "text/javascript"
             assert (await client.get("/inbox-theme.js", headers=AUTH)).content_type == "text/javascript"
@@ -105,6 +109,86 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert (await client.get("/messages?after=invalid", headers=AUTH)).status == 400
             response = await client.get("/", headers=AUTH)
             assert "I’ll review it." in await response.text()
+
+    asyncio.run(verify())
+
+
+def test_task_summary_is_a_read_only_system_message():
+    async def verify():
+        tasks = [
+            {"id": "T001", "title": "Check USB", "owner": None, "status": "backlog",
+             "description": "Check enumeration after reconnecting."},
+            {"id": "T002", "title": "Recheck LEDs", "owner": "builder", "status": "assigned",
+             "description": "Verify brightness with the new firmware."},
+            {"id": "T003", "title": "Test <buttons>", "owner": "testing", "status": "stalled",
+             "description": "Check short & long presses.", "reason": "Waiting for kit & cable"},
+            {"id": "T004", "title": "Implement presets", "owner": "firmware", "status": "started",
+             "description": "Save settings on reset. " + "More implementation detail. " * 10 + "Long ending."},
+            {"id": "T005", "title": "Review startup", "owner": "reviewer", "status": "submitted",
+             "description": "Check the startup time against the baseline."},
+        ]
+        queues = [
+            {"seat": "testing", "count": 3, "task_ids": ["T003"], "waiting_on_budget": False},
+            {"seat": "builder", "count": 1, "task_ids": [], "waiting_on_budget": True},
+        ]
+
+        async def dispatch(operation, details, actor):
+            assert (operation, details, actor) == ("inbox.task_summary", {}, "human")
+            return {"tasks": tasks, "queues": queues, "maintenance": [
+                {"id": 17, "task_id": "T003", "body": "The kit & cable are unavailable."},
+            ]}
+
+        async with TestClient(TestServer(create_inbox("Demo", PASSWORD, dispatch))) as client:
+            assert (await client.get("/task-summary")).status == 401
+            response = await client.get("/task-summary", headers=AUTH)
+            assert response.status == 200
+            body = await response.text()
+            assert '<strong>TinyRig</strong>' in body and "data-message-id" not in body
+            assert all(text in body for text in (
+                "Queued tasks", "T001", "Check USB", "Backlog", "T002", "Recheck LEDs", "builder",
+                "Check enumeration after reconnecting.", "Verify brightness with the new firmware.",
+                "Stalled tasks", "T003", "Test &lt;buttons&gt;", "Stalled at testing", "Waiting for kit &amp; cable",
+                "Check short &amp; long presses.", "In progress", "T004", "firmware", "Save settings on reset.",
+                "Awaiting review", "T005", "reviewer", "Check the startup time against the baseline.",
+                "Queued messages by seat", "<strong>testing</strong> · 3 messages · T003",
+                "<strong>builder</strong> · 1 message · Waiting on budget",
+                "Awaiting maintenance", "Report 17 · T003", "The kit &amp; cable are unavailable.",
+            ))
+            assert body.count('class="task-description"') == 5
+            assert "…" in body and "Long ending." not in body
+            tasks.clear()
+            response = await client.get("/task-summary", headers=AUTH)
+            body = await response.text()
+            assert "No open tasks." in body and "Queued messages by seat" in body
+
+    asyncio.run(verify())
+
+
+def test_objectives_shows_approval_and_compact_task_counts():
+    async def verify():
+        counts = {"queued": 2, "started": 1, "stalled": 1, "submitted": 1, "completed": 3}
+        objectives = [
+            {"id": "O002", "body": "Check the <start> button", "created_at": 2000, "counts": counts},
+            {"id": "O001", "body": "Check controller mapping", "created_at": 1000,
+             "counts": dict.fromkeys(counts, 0)},
+        ]
+
+        async def dispatch(operation, details, actor):
+            assert (operation, details, actor) == ("inbox.objectives", {}, "human")
+            return objectives
+
+        async with TestClient(TestServer(create_inbox("Demo", PASSWORD, dispatch))) as client:
+            assert (await client.get("/objectives")).status == 401
+            response = await client.get("/objectives", headers=AUTH)
+            body = await response.text()
+            assert response.status == 200 and '<strong>TinyRig</strong>' in body
+            assert body.index("O002") < body.index("O001")
+            assert "Check the &lt;start&gt; button" in body and "Approved <time" in body
+            assert "2 queued · 1 in progress · 1 stalled · 1 in review · 3 done" in body
+            assert "No tasks yet" in body
+            objectives.clear()
+            response = await client.get("/objectives", headers=AUTH)
+            assert "No approved objectives." in await response.text()
 
     asyncio.run(verify())
 

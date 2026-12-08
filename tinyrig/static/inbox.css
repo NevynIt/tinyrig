@@ -139,9 +139,10 @@ h1 {
   background: var(--surface);
   box-shadow: 0 .45rem 1.2rem var(--shadow);
 }
-#activity-list { list-style: none; }
+#activity-list { list-style: none; margin: 0; padding: 0; }
 #activity-list li { display: flex; align-items: baseline; gap: .55rem; padding: .3rem; overflow-wrap: anywhere; }
 #activity-list li span { display: block; color: var(--muted); font-size: .87rem; }
+#activity .inbox-panel a { display: inline-block; margin: .25rem .3rem 0; color: var(--accent); }
 .dial-face { width: min(100%, 270px); margin-inline: auto; position: relative; touch-action: none; }
 .dial-face svg { display: block; width: 100%; }
 .dial-tick { fill: none; stroke: var(--pace); stroke-width: 9px; }
@@ -201,6 +202,16 @@ h1 {
   margin-left: auto;
   background: var(--you);
 }
+
+.task-summary, .objective-summary { border-inline-start: 3px solid var(--pace); }
+.task-summary > header, .objective-summary > header { color: var(--muted); }
+.task-summary li { margin-block: .2rem; }
+.task-summary li span { color: var(--muted); }
+.task-description, .task-reason { display: block; font-size: .9rem; }
+.task-reason { white-space: pre-line; }
+.objective-summary section + section { border-top: 1px solid var(--line); margin-top: .6rem; padding-top: .5rem; }
+.objective-summary section p { margin: .18rem 0; }
+.objective-summary section header span, .objective-progress { color: var(--muted); font-size: .87rem; }
 
 .message:last-child { margin-bottom: 0; }
 

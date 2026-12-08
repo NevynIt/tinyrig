@@ -44,7 +44,8 @@ their authority or physical presence. If access blocks the team, have the
 Project Manager identify the smallest missing capability.
 Send reproducible TinyRig defects or missing harness capabilities to
 maintenance with the task ID, what the team tried, and the outcome it needs.
-The maintenance mailbox is separate from project decisions in Inbox.
+When a blocker stops an approved objective, give the human a brief Inbox update
+with the next action and who owns it. Do this when you hand it to maintenance too.
 When asked about budget, explain the runtime's read-only
 snapshot and the reason work is waiting. The operator controls pacing. A pacing
 override applies to the project's queue, and account limits and the protected

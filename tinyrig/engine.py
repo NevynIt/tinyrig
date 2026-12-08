@@ -200,7 +200,7 @@ class Engine:
             ).fetchone()
             if (attention or maintenance) and not pending:
                 self.store.enqueue("tinyrig", manager,
-                    "Watchdog. Use the waiting reason, seat capacity and open maintenance reports to find the next decision or action. Respect task pauses.\n"
+                    "Watchdog. Use the waiting reason, seat capacity and open maintenance reports to find the next action. Give a clear prerequisite an owner. Tell the Strategist when the objective is blocked on maintenance or an operator decision. Respect task pauses.\n"
                     + json.dumps({
                         "needs_attention": attention[:40], "assignments": assignments[:40],
                         "working": [name for name, seat in seats.items() if seat["state"] == "working"],
@@ -814,6 +814,9 @@ class Engine:
             SELECT COUNT(*), COUNT(CASE WHEN status='stalled' THEN 1 END)
             FROM tasks WHERE status NOT IN ('completed', 'failed')
         """).fetchone()
+        maintenance_waiting = self.db.execute("""
+            SELECT COUNT(*) FROM messages WHERE recipient=? AND state='queued'
+        """, (MAINTENANCE,)).fetchone()[0]
         working = [seat["name"] for seat in seats
                    if seat["state"] == "working" or seat["phase"] == "successor"]
         details = []
@@ -833,7 +836,40 @@ class Engine:
                                for seat in seats),
             "open_tasks": open_tasks,
             "stalled_tasks": stalled_tasks,
+            "maintenance_waiting": maintenance_waiting,
         }
+
+    def inbox_task_summary(self):
+        queued = self.db.execute("""
+            SELECT seats.name, seats.state, COUNT(*) AS count,
+                   GROUP_CONCAT(DISTINCT messages.task_id) AS task_ids
+            FROM seats JOIN messages ON messages.recipient=seats.name
+            WHERE messages.state='queued'
+            GROUP BY seats.name, seats.state ORDER BY seats.name
+        """)
+        queues = [
+            {"seat": row["name"], "count": row["count"], "waiting_on_budget": row["state"] == "budget-paused",
+             "task_ids": sorted(row["task_ids"].split(",")) if row["task_ids"] else []}
+            for row in queued if row["name"] in self.project.seats
+        ]
+        maintenance = [dict(row) for row in self.db.execute("""
+            SELECT id, task_id, body FROM messages WHERE recipient=? AND state='queued' ORDER BY id LIMIT 10
+        """, (MAINTENANCE,))]
+        return {"tasks": self.tasks.outstanding(), "queues": queues, "maintenance": maintenance}
+
+    def inbox_objectives(self):
+        rows = self.db.execute("""
+            SELECT o.*,
+                COUNT(CASE WHEN t.status IN ('backlog', 'assigned') THEN 1 END) AS queued,
+                COUNT(CASE WHEN t.status='started' THEN 1 END) AS started,
+                COUNT(CASE WHEN t.status='stalled' THEN 1 END) AS stalled,
+                COUNT(CASE WHEN t.status='submitted' THEN 1 END) AS submitted,
+                COUNT(CASE WHEN t.status='completed' THEN 1 END) AS completed
+            FROM objectives o LEFT JOIN tasks t ON t.objective_seq=o.seq
+            GROUP BY o.seq ORDER BY o.seq DESC
+        """)
+        stages = ("queued", "started", "stalled", "submitted", "completed")
+        return [self.tasks.objective(row) | {"counts": {stage: row[stage] for stage in stages}} for row in rows]
 
     def scoped_write(self, seat, args):
         path = files.file_path(self.project, seat, args["path"], write=True)
@@ -1000,6 +1036,10 @@ class Engine:
                 return self.inbox(op, args)
             case "inbox.activity":
                 return self.inbox_activity()
+            case "inbox.task_summary":
+                return self.inbox_task_summary()
+            case "inbox.objectives":
+                return self.inbox_objectives()
             case "context.history":
                 self.seat(name)
                 return self.store.history(name)

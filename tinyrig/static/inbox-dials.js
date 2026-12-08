@@ -117,7 +117,7 @@ function renderBudget() {
 export async function refreshBudget() {
   const version = readVersion;
   try {
-    const response = await fetch("/budget");
+    const response = await fetch("budget");
     if (!response.ok) throw new Error();
     const budget = await response.json();
     if (version === readVersion && !saving) {
@@ -137,7 +137,7 @@ async function save(input) {
   renderBudget();
   try {
     const field = input === speed ? "speed" : "target";
-    const response = await fetch("/budget", {
+    const response = await fetch("budget", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({[field]: Number(input.value)}),

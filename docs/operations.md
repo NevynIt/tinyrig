@@ -158,6 +158,8 @@ The dots across the Inbox header show active seats. Click the dots or the line t
 
 Inbox follows your device’s light or dark appearance. Use the moon or sun in the header to change it. Your browser remembers the choice.
 
+Open the activity details and select **Tell me more** to see task owners, stall reasons, queued messages, and reports awaiting maintenance. Select **Objectives** for the approved scope and task counts.
+
 You can ask the Strategist how to use Inbox or the CLI. Its [built-in quick reference](../tinyrig/operator-guide.md) is available even when the project repository contains only project-specific documentation.
 
 | Record a CLI approval | `tinyrig objective authorize "Approved scope"`, then send its ID with `tinyrig seat send strategist "Approved objective O001"` |

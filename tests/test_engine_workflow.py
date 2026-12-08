@@ -97,6 +97,11 @@ def test_inbox_objective_to_verified_results(demo):
             conversation = await engine.dispatch("inbox.send", {"body": "Can we change the label style?"})
             assert conversation["state"] == "queued"
             assert (await engine.dispatch("inbox.activity", {}))["queued"] == 1
+            assert await engine.dispatch("inbox.task_summary", {}) == {
+                "tasks": [],
+                "queues": [{"seat": "strategist", "count": 1, "waiting_on_budget": False, "task_ids": []}],
+                "maintenance": [],
+            }
             await engine.step()
             assert list(native.active) == ["strategist"]
             snapshot = native.active["strategist"].text.split("Current TinyRig budget (read-only): ")[1].splitlines()[0]
@@ -108,6 +113,11 @@ def test_inbox_objective_to_verified_results(demo):
             assert (await engine.dispatch("inbox.activity", {}))["working"] == ["strategist"]
             assert await native.call("strategist", "objective.list") == []
             assert "tinyrig_file_write" not in native.started["strategist"]
+            report = await native.call("strategist", "message.send", recipient="maintenance", body="A tool is missing.")
+            assert (await engine.dispatch("inbox.activity", {}))["maintenance_waiting"] == 1
+            assert (await engine.dispatch("inbox.task_summary", {}))["maintenance"] == [
+                {"id": report["id"], "task_id": None, "body": "A tool is missing."},
+            ]
             await native.complete("strategist", "Please explicitly approve the desired output.")
             assert not native.active
 
@@ -115,6 +125,9 @@ def test_inbox_objective_to_verified_results(demo):
                 "body": "Casefold the label text and render it in parentheses.", "authorize": True,
             })
             objective = approval["objective"]
+            progress, = await engine.dispatch("inbox.objectives", {})
+            assert progress["id"] == objective and progress["created_at"] == 1000
+            assert not any(progress["counts"].values())
             await engine.step()
             assert f"Approved work {objective}" in native.active["strategist"].text
             with pytest.raises(ValueError, match="unavailable"):
@@ -138,6 +151,13 @@ def test_inbox_objective_to_verified_results(demo):
             with pytest.raises(ValueError, match="dependencies"):
                 await native.call("project_manager", "task.assign", id=formatter_id, seat="formatter")
             await native.call("project_manager", "task.assign", id=normalizer_id, seat="normalizer")
+            summary = await engine.dispatch("inbox.task_summary", {})
+            assert {task["id"] for task in summary["tasks"]} == {normalizer_id, formatter_id}
+            assert summary["queues"] == [
+                {"seat": "normalizer", "count": 1, "waiting_on_budget": False, "task_ids": [normalizer_id]}
+            ]
+            progress, = await engine.dispatch("inbox.objectives", {})
+            assert progress["counts"]["queued"] == 2
             await native.complete("project_manager")
             assert f"Related task: {normalizer_id}" in native.active["normalizer"].text
             assert "Current TinyRig budget" not in native.active["normalizer"].text
@@ -193,6 +213,8 @@ def test_inbox_objective_to_verified_results(demo):
             await native.complete("formatter")
             accepted = await native.call("project_manager", "task.accept", id=formatter_id)
             assert accepted["status"] == "completed"
+            progress, = await engine.dispatch("inbox.objectives", {})
+            assert progress["counts"] == {"queued": 0, "started": 0, "stalled": 0, "submitted": 0, "completed": 2}
             await native.call("project_manager", "message.send", recipient="strategist",
                               body="Both tasks accepted. Outputs (mixed) and () were verified.")
             await native.complete("project_manager")

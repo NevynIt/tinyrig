@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from html import escape
 from importlib.resources import files
+from textwrap import shorten
 from typing import Any
 
 from aiohttp import web
@@ -79,11 +80,88 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
         ("unavailable", "seat needs attention", "seats need attention"),
         ("open_tasks", "open task", "open tasks"),
         ("stalled_tasks", "task stalled", "tasks stalled"),
+        ("maintenance_waiting", "report awaiting maintenance", "reports awaiting maintenance"),
     ):
-        count = activity[key]
+        count = activity.get(key, 0)
         if count:
             details.append(f"<li>{count} {singular if count == 1 else plural}</li>")
     return {"dots": "".join(dots), "details": "".join(details)}
+
+
+def _render_task_summary(tasks: list[dict], queues: list[dict], maintenance: list[dict]) -> str:
+    parts = ['<article class="message task-summary" tabindex="-1">',
+             '<header><strong>TinyRig</strong></header><div class="markdown">']
+    if not tasks:
+        parts.append("<p>No open tasks.</p>")
+    for heading, statuses in (
+        ("In progress", ("started",)),
+        ("Queued tasks", ("assigned", "backlog")),
+        ("Stalled tasks", ("stalled",)),
+        ("Awaiting review", ("submitted",)),
+    ):
+        group = [task for task in tasks if task["status"] in statuses]
+        if not group:
+            continue
+        parts.append(f"<h2>{heading}</h2><ul>")
+        for task in group:
+            owner = task["owner"]
+            is_stalled = task["status"] == "stalled"
+            seat = owner or ("Backlog" if task["status"] == "backlog" else "")
+            if is_stalled:
+                seat = f"Stalled at {owner}" if owner else "Stalled seat unknown"
+            parts.append(f'<li><strong>{escape(task["id"])}</strong> · {escape(task["title"])}')
+            if seat:
+                parts.append(f' <span>· {escape(seat)}</span>')
+            description = shorten(task["description"], width=180, placeholder="…")
+            parts.append(f'<span class="task-description">{escape(description)}</span>')
+            if is_stalled and task["reason"]:
+                parts.append(f'<span class="task-reason">{escape(task["reason"])}</span>')
+            parts.append("</li>")
+        parts.append("</ul>")
+    if queues:
+        parts.append("<h2>Queued messages by seat</h2><ul>")
+        for queue in queues:
+            count = queue["count"]
+            detail = f"{count} {'message' if count == 1 else 'messages'}"
+            if queue["waiting_on_budget"]:
+                detail += " · Waiting on budget"
+            if queue["task_ids"]:
+                detail += " · " + ", ".join(queue["task_ids"])
+            parts.append(f'<li><strong>{escape(queue["seat"])}</strong> · {escape(detail)}</li>')
+        parts.append("</ul>")
+    if maintenance:
+        parts.append("<h2>Awaiting maintenance</h2><ul>")
+        for report in maintenance:
+            label = f'Report {int(report["id"])}'
+            if report["task_id"]:
+                label += f' · {report["task_id"]}'
+            body = shorten(report["body"], width=240, placeholder="…")
+            parts.append(f'<li><strong>{escape(label)}</strong><span class="task-reason">{escape(body)}</span></li>')
+        parts.append("</ul>")
+    parts.append("</div></article>")
+    return "".join(parts)
+
+
+def _render_objectives(objectives: list[dict]) -> str:
+    parts = ['<article class="message objective-summary" tabindex="-1">',
+             '<header><strong>TinyRig</strong></header>',
+             '<div class="markdown"><h2>Approved objectives</h2>']
+    if not objectives:
+        parts.append("<p>No approved objectives.</p>")
+    stages = {"queued": "queued", "started": "in progress", "stalled": "stalled",
+              "submitted": "in review", "completed": "done"}
+    for objective in objectives:
+        timestamp = datetime.fromtimestamp(objective["created_at"], UTC)
+        counts = objective["counts"]
+        progress = " · ".join(f"{counts[key]} {label}" for key, label in stages.items() if counts[key])
+        scope = shorten(objective["body"], width=180, placeholder="…")
+        parts.append(
+            f'<section><header><strong>{escape(objective["id"])}</strong>'
+            f'<span>Approved <time datetime="{timestamp.isoformat()}">{timestamp:%b %d, %H:%M} UTC</time></span>'
+            f'</header><p>{escape(scope)}</p><p class="objective-progress">{progress or "No tasks yet"}</p></section>'
+        )
+    parts.append("</div></article>")
+    return "".join(parts)
 
 
 def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
@@ -94,9 +172,9 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{project} · TinyRig Inbox</title>
-  <script src="/inbox-theme.js"></script>
-  <link rel="stylesheet" href="/inbox.css">
-  <script src="/inbox.js" type="module"></script>
+  <script src="inbox-theme.js"></script>
+  <link rel="stylesheet" href="inbox.css">
+  <script src="inbox.js" type="module"></script>
 </head>
 <body>
   <main>
@@ -104,7 +182,11 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
       <h1>{project}</h1>
       <details id="activity">
         <summary id="activity-dots" aria-label="Seat activity">{activity["dots"]}</summary>
-        <ul id="activity-list" class="inbox-panel">{activity["details"]}</ul>
+        <div class="inbox-panel">
+          <ul id="activity-list">{activity["details"]}</ul>
+          <a data-snapshot="task-summary" href="task-summary">Tell me more</a>
+          <a data-snapshot="objective-summary" href="objectives">Objectives</a>
+        </div>
       </details>
       <details id="budget">
         <summary id="allowance" aria-label="Allowance">
@@ -215,6 +297,17 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
         status = await dispatch("inbox.activity", {}, "human")
         return web.json_response(_render_activity(status))
 
+    async def task_summary(_request: web.Request) -> web.Response:
+        summary = await dispatch("inbox.task_summary", {}, "human")
+        return web.Response(
+            text=_render_task_summary(summary["tasks"], summary["queues"], summary["maintenance"]),
+            content_type="text/html",
+        )
+
+    async def objectives(_request: web.Request) -> web.Response:
+        approved = await dispatch("inbox.objectives", {}, "human")
+        return web.Response(text=_render_objectives(approved), content_type="text/html")
+
     def budget_response(status: dict) -> web.Response:
         public = (
             "speed_position", "target_remaining_percent", "remaining_percent", "ideal_used_percent",
@@ -278,6 +371,8 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     app = web.Application(client_max_size=128 * 1024, middlewares=[authenticate])
     app.router.add_get("/", home)
     app.router.add_get("/activity", activity)
+    app.router.add_get("/task-summary", task_summary)
+    app.router.add_get("/objectives", objectives)
     app.router.add_get("/budget", budget)
     app.router.add_post("/budget", adjust_budget)
     app.router.add_get("/messages", history)
