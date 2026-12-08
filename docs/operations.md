@@ -102,6 +102,8 @@ Restart to load the registry. Rotate an existing Hardware Testing conversation o
 
 On Linux with rootless Podman, run `tinyrig container prepare` from your project. TinyRig builds a project image with Python, Git, Codex, and Bubblewrap. To initialize a fresh instance with an existing Codex login, add `--auth-file PATH/TO/auth.json`. A prepared state directory can keep its own login across container restarts.
 
+Run prepare from an existing checkout, or start with `tinyrig container prepare --clone REPO DIRECTORY` and run the remaining commands from that directory. The cloned repo needs the TinyRig project and factory files. For an existing TinyRig project without Git, use `tinyrig container prepare --init-git` to initialize a `main` branch, then make the first commit with Git. The checkout and its Git metadata stay on the host and are mounted together. Use a standalone clone when a linked worktree keeps its Git metadata outside the project folder.
+
 The prepare command prints the path to the private `container.toml`. Add packages under `packages` and rerun prepare to install them in the image. Select any USB devices needed by the factory by physical port and allowed IDs. Set `serial = true` for a port that should also expose its current serial interface.
 
 ```toml
@@ -119,7 +121,7 @@ ids = ["2e8a:000c"]
 
 Run `tinyrig container start` in the same folder. Regular TinyRig commands still work there. Set `TINYRIG_INBOX_PASSWORD` before starting to publish Inbox on host loopback. `tinyrig stop` stops the container and preserves the workspace and state. If a board changes USB modes, stop and start the container after the change so Podman maps the new device node.
 
-The project and private state are the host directories mounted in the container. TinyRig still gives each Codex seat its configured file and network permissions. USB commands in `bench.toml` now run inside the container against the devices you selected. The Linux service account still needs permission to open those devices. If access is granted through a supplementary group, set `keep_groups = true` and use the `crun` runtime, for example `runtime = "/usr/bin/crun"` in `container.toml`.
+The project and private state are the host directories mounted in the container. TinyRig still gives each Codex seat its configured file and network permissions. The Git status tool shows seats the branch, revision, and changes within their allowed directories. Seats with commit authority can use the existing scoped commit workflow, and the operator can push from the host checkout with their usual Git credentials. USB commands in `bench.toml` run inside the container against the devices you selected. The Linux service account needs permission to open those devices. If access is granted through a supplementary group, set `keep_groups = true` and use the `crun` runtime, for example `runtime = "/usr/bin/crun"` in `container.toml`.
 
 ### Inspect every prompt layer
 

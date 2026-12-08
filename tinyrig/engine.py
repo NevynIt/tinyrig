@@ -865,6 +865,25 @@ class Engine:
             self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{args['id']}",))
             return closed
 
+    async def git_status(self, actor):
+        seat = self.project.seats.get(actor)
+        if seat is None:
+            raise ValueError("Git status is scoped to a seat. Operators can use Git from the project folder.")
+        repo = self.project.repository
+        scope = list(dict.fromkeys(root.relative_to(repo).as_posix() for root in seat.read + seat.write))
+        if not scope:
+            raise ValueError("Git status requires a readable repository directory")
+        result = await asyncio.to_thread(gitops.status, repo, scope)
+        visible = []
+        for change in result["changes"]:
+            try:
+                path = files.file_path(self.project, seat, change["path"], write=False)
+                if (repo / path).resolve() == repo / path:
+                    visible.append(change)
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return result | {"changes": visible[:500], "truncated": len(visible) > 500}
+
     def commit_task(self, task_id):
         task = self.tasks.task(self.tasks.get_task(task_id))
         if task["paused"]:
@@ -1055,6 +1074,8 @@ class Engine:
             case "bench.devices":
                 return {name: usb.inventory(port) | {"baud": port.baud, "assert_dtr": port.assert_dtr}
                         for name, port in self.bench.ports.items()}
+            case "git.status":
+                return await self.git_status(actor)
             case "git.commit":
                 return await self.commit_scoped(actor, args)
             case _:

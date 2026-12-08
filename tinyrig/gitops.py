@@ -1,4 +1,4 @@
-"""Local integration commits within an operator-approved path scope."""
+"""Git checkout setup, scoped working-tree inspection, and local integration commits."""
 
 import os
 import shutil
@@ -54,6 +54,27 @@ def _repository(repo: Path) -> Path:
     return repo
 
 
+def clone(source: str, checkout: Path) -> None:
+    result = subprocess.run(["git", "-c", "protocol.ext.allow=never", "clone", "--no-local",
+                             "--no-recurse-submodules", "--", source, str(checkout)], check=False)
+    if result.returncode:
+        raise ValueError(f"Git clone exited with status {result.returncode}")
+
+
+def init_checkout(repo: Path) -> None:
+    if not (repo / ".git").exists():
+        _git(repo, "init", "--quiet", "--initial-branch=main", "--template=", "--", str(repo))
+
+
+def check_container_checkout(repo: Path) -> None:
+    repo = _repository(repo)
+    paths = _git(repo, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir").splitlines()
+    git_dir, common = (Path(os.fsdecode(path)).resolve() for path in paths)
+    if (not git_dir.is_relative_to(repo) or not common.is_relative_to(repo)
+            or (common / "objects/info/alternates").exists()):
+        raise ValueError("Git metadata is outside the mounted checkout. Use a standalone clone for the container.")
+
+
 def _current(repo: Path) -> dict:
     try:
         ref = os.fsdecode(_git(repo, "symbolic-ref", "--quiet", "HEAD").rstrip(b"\n"))
@@ -84,10 +105,35 @@ def _scope(scope: list[str]) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
-def _index_paths(repo: Path) -> tuple[Path, list[Path]]:
+def _check_config(repo: Path) -> None:
     keys = [key.lower() for key in _lines(_git(repo, "config", "--null", "--name-only", "--list"))]
     if any(key.startswith(("filter.", "include.", "includeif.")) for key in keys):
-        raise ValueError("Git commits are unavailable with repository filters or configuration includes")
+        raise ValueError("Managed Git operations are unavailable with repository filters or configuration includes")
+
+
+def status(repo: Path, scope: list[str]) -> dict:
+    repo = _repository(repo)
+    _check_config(repo)
+    entries = _lines(_git(repo, "status", "--porcelain=v2", "-z", "--branch", "--no-renames",
+                         "--ignore-submodules=all", "--untracked-files=all", "--", *scope))
+    result = {"branch": None, "head": None, "changes": []}
+    for entry in entries:
+        if entry.startswith("# branch.head "):
+            branch = entry.removeprefix("# branch.head ")
+            result["branch"] = branch if branch != "(detached)" else None
+        elif entry.startswith("# branch.oid "):
+            head = entry.removeprefix("# branch.oid ")
+            result["head"] = head if head != "(initial)" else None
+        elif entry.startswith(("1 ", "u ")):
+            fields = entry.split(" ", 8 if entry[0] == "1" else 10)
+            result["changes"].append({"path": fields[-1], "status": fields[1]})
+        elif entry.startswith("? "):
+            result["changes"].append({"path": entry[2:], "status": "??"})
+    return result
+
+
+def _index_paths(repo: Path) -> tuple[Path, list[Path]]:
+    _check_config(repo)
     arguments = [item for name in ("index", *IN_PROGRESS) for item in ("--git-path", name)]
     output = _git(repo, "rev-parse", "--path-format=absolute", *arguments)
     index, *operation_paths = [Path(path) for path in os.fsdecode(output).splitlines()]

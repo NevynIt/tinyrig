@@ -12,7 +12,7 @@ import tomllib
 from importlib.metadata import requires
 from pathlib import Path
 
-from . import config, server, usb
+from . import config, gitops, server, usb
 
 DEFAULTS = '''\
 base_image = "docker.io/library/debian:bookworm-slim"
@@ -143,6 +143,8 @@ def start(settings: dict, state: Path, project: config.Project, port: int) -> No
     for path in (project.project_path, project.factory_path):
         if not path.is_relative_to(project.repository):
             raise ValueError("Keep the factory and project TOML files inside the mounted project repository")
+    if (project.repository / ".git").exists():
+        gitops.check_container_checkout(project.repository)
     devices = selected_usb(settings)
     name = image_name(state)
     args = [*podman(settings), "run", "--detach", "--rm", "--pull=never", f"--name={name}",
@@ -168,10 +170,24 @@ def start(settings: dict, state: Path, project: config.Project, port: int) -> No
 
 
 def handle(options) -> None:
-    project = config.load_project(options.factory, options.project)
+    preparing = options.operation == "container.prepare"
+    if preparing and options.clone:
+        source, directory = options.clone
+        checkout = Path(directory).expanduser().resolve()
+        gitops.clone(source, checkout)
+        project_path = checkout / options.project if options.project else config.discover_project(checkout)
+        if project_path is None:
+            raise ValueError(f"Cloned to {checkout}. Add project.toml and factory.toml there, then run container prepare from that folder.")
+        project = config.load_project(checkout / options.factory if options.factory else None, project_path)
+        if project.repository != checkout:
+            raise ValueError("The cloned TinyRig project must use the new checkout as its repository root")
+        print(f"Project checkout: {checkout}")
+    else:
+        project = config.load_project(options.factory, options.project)
+    if preparing and options.init_git:
+        gitops.init_checkout(project.repository)
     state = server.state_directory(options.state_dir, project=project.project_path)
     server.prepare_state(state, project.repository)
-    preparing = options.operation == "container.prepare"
     settings = load_settings(state, prepare=preparing)
     if preparing:
         prepare(settings, state, options.codex_bin, options.auth_file)

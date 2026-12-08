@@ -307,6 +307,9 @@ def test_scoped_local_commit_requires_operator_grant_and_started_assignment(demo
     git("init", "--quiet", "-b", "main")
     git("add", ".")
     git("commit", "--quiet", "-m", "Baseline")
+    (repository / "private change.txt").write_text("Outside the integrator's scope")
+    (repository / "integration/.codex").mkdir()
+    (repository / "integration/.codex/config.toml").write_text("Protected metadata")
 
     async def verify():
         engine = Engine(project, database, now=lambda: 1000)
@@ -322,11 +325,15 @@ def test_scoped_local_commit_requires_operator_grant_and_started_assignment(demo
             await engine.dispatch("task.assign", {"id": task_id, "seat": "integrator"})
             await engine.step()
             assert "tinyrig_git_commit" in native.started["integrator"]
+            assert "tinyrig_git_status" in native.started["integrator"]
             with pytest.raises(ValueError, match="started task"):
                 await native.call("integrator", "git.commit", id=task_id, message="Record wiring")
             await native.call("integrator", "task.start", id=task_id)
             source = (repository / tracked).read_text()
             await native.call("integrator", "file.write", path=tracked, content=source + "\n# Scoped assembly change.\n")
+            status = await native.call("integrator", "git.status")
+            assert status == {"branch": "main", "head": git("rev-parse", "HEAD"),
+                              "changes": [{"path": tracked, "status": ".M"}], "truncated": False}
             with pytest.raises(ValueError, match="operator authorization"):
                 await native.call("integrator", "git.commit", id=task_id, message="Record wiring")
             grant = await engine.dispatch("task.authorize-commit", {"id": task_id})

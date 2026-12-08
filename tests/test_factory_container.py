@@ -4,10 +4,35 @@ from pathlib import Path
 
 import pytest
 
-from tinyrig import config, factory_container, server, usb
+from tinyrig import cli, config, factory_container, gitops, server, usb
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_factory_container_can_initialize_and_clone_git(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    shutil.copytree(ROOT / "examples/two-modules", source)
+    shutil.copyfile(ROOT / "factory.toml", source / "factory.toml")
+    monkeypatch.chdir(source)
+    prepared = []
+    monkeypatch.setattr(factory_container, "prepare", lambda settings, state, *_: prepared.append(state))
+    assert cli.main(["container", "prepare", "--init-git", "--state-dir", str(tmp_path / "source-state")]) == 0
+    assert gitops.status(source, ["."])["branch"] == "main"
+    gitops._git(source, "add", ".")
+    gitops._git(source, "commit", "--no-gpg-sign", "-m", "Initial project")
+
+    checkout = tmp_path / "checkout"
+    assert cli.main(["container", "prepare", "--clone", str(source), str(checkout),
+                     "--state-dir", str(tmp_path / "checkout-state")]) == 0
+    gitops.check_container_checkout(checkout)
+    assert gitops.current(checkout) == gitops.current(source)
+    assert prepared == [tmp_path / "source-state", tmp_path / "checkout-state"]
+
+    linked = tmp_path / "linked"
+    gitops._git(source, "worktree", "add", "--detach", str(linked))
+    with pytest.raises(ValueError, match="standalone clone"):
+        gitops.check_container_checkout(linked)
 
 
 def test_factory_container_launch_mounts_only_project_state_and_selected_usb(tmp_path, monkeypatch):

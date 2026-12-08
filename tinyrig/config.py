@@ -371,8 +371,8 @@ def policy(factory: dict, project: dict, name: str, defaults) -> dict:
     )
 
 
-def discover_project() -> Path | None:
-    cwd = Path.cwd()
+def discover_project(start: Path | None = None) -> Path | None:
+    cwd = Path.cwd() if start is None else start.resolve()
     for directory in (cwd, *cwd.parents):
         for location in (directory, directory / "rig", directory / ".tinyrig"):
             candidate = location / "project.toml"

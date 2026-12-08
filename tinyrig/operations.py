@@ -77,6 +77,8 @@ OPERATIONS = {
                       {"id": TEXT, "port": TEXT, "seconds": INT}, {}),
     "bench.run": ("bench", "Run a registered host command in your started task. Pass a project-relative shared_file if accepted, and a configured USB port to record serial output during the command.",
                   {"id": TEXT, "name": TEXT}, {"shared_file": TEXT, "port": TEXT}),
+    "git.status": ("file_read", "Show the checked-out Git branch, commit and changed paths visible to your seat.",
+                   {}, {}),
     "git.commit": ("git_commit", "Commit tracked files in your started task's scoped paths after explicit operator approval.",
                    {"id": TEXT, "message": TEXT}, {}),
     "skill.read": (None, "Read an on-demand procedure selected for your own role.",
