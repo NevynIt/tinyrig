@@ -106,6 +106,8 @@ Run prepare from an existing checkout, or start with `tinyrig container prepare 
 
 The prepare command prints the path to the private `container.toml`. Add packages under `packages` and rerun prepare to install them in the image. Select any USB devices needed by the factory by physical port and allowed IDs. Set `serial = true` for a port that should also expose its current serial interface.
 
+For ALSA MIDI, add `alsa-utils` to `packages` and set `midi_sequencer = true` at the top of `container.toml`. Give the service account read and write access to `/dev/snd/seq`. This exposes the host's ALSA MIDI ports to the container. A bench command can run `aconnect -l` to list ports or call another installed MIDI tool for the assigned test.
+
 ```toml
 packages = ["openocd", "usbutils"]
 

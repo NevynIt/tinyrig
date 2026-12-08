@@ -19,6 +19,9 @@ base_image = "docker.io/library/debian:bookworm-slim"
 codex_version = "0.174.0"
 packages = []
 
+# Allow ALSA MIDI clients to use the host sequencer.
+# midi_sequencer = true
+
 # Select only the USB ports this factory should see. List each allowed USB ID.
 # [usb.target]
 # path = "3-1"
@@ -26,6 +29,7 @@ packages = []
 # serial = true
 '''
 CONTAINER_STATE = "/var/lib/tinyrig"
+MIDI_SEQUENCER = Path("/dev/snd/seq")
 
 
 def load_settings(state: Path, *, prepare: bool) -> dict:
@@ -39,7 +43,7 @@ def load_settings(state: Path, *, prepare: bool) -> dict:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError(f"{path} must be a private regular file owned by the operator")
         return config.table(tomllib.load(stream), str(path), {
-            "base_image", "codex_version", "packages", "keep_groups", "runtime", "usb",
+            "base_image", "codex_version", "packages", "keep_groups", "runtime", "usb", "midi_sequencer",
         })
 
 
@@ -146,6 +150,10 @@ def start(settings: dict, state: Path, project: config.Project, port: int) -> No
     if (project.repository / ".git").exists():
         gitops.check_container_checkout(project.repository)
     devices = selected_usb(settings)
+    if config.boolean(settings.get("midi_sequencer", False), "container midi_sequencer"):
+        if not MIDI_SEQUENCER.is_char_device() or not os.access(MIDI_SEQUENCER, os.R_OK | os.W_OK):
+            raise ValueError(f"The service account needs read and write access to {MIDI_SEQUENCER} for ALSA MIDI")
+        devices.append(MIDI_SEQUENCER)
     name = image_name(state)
     args = [*podman(settings), "run", "--detach", "--rm", "--pull=never", f"--name={name}",
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--userns=keep-id",

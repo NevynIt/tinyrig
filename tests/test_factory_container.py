@@ -35,7 +35,8 @@ def test_factory_container_can_initialize_and_clone_git(tmp_path, monkeypatch):
         gitops.check_container_checkout(linked)
 
 
-def test_factory_container_launch_mounts_only_project_state_and_selected_usb(tmp_path, monkeypatch):
+@pytest.mark.parametrize("midi_sequencer", [False, True])
+def test_factory_container_launch_mounts_only_project_state_and_selected_devices(tmp_path, monkeypatch, midi_sequencer):
     repo = tmp_path / "project"
     shutil.copytree(ROOT / "examples/two-modules", repo)
     shutil.copyfile(ROOT / "factory.toml", repo / "factory.toml")
@@ -45,6 +46,8 @@ def test_factory_container_launch_mounts_only_project_state_and_selected_usb(tmp
     settings = factory_container.load_settings(state, prepare=True)
     assert (state / "container.toml").stat().st_mode & 0o777 == 0o600
     settings["usb"] = {"target": {"path": "3-1", "ids": ["2e8a:0003"]}}
+    settings["midi_sequencer"] = midi_sequencer
+    monkeypatch.setattr(factory_container, "MIDI_SEQUENCER", Path("/dev/null"))
     devices = []
 
     def resolve_device(name, port):
@@ -69,9 +72,12 @@ def test_factory_container_launch_mounts_only_project_state_and_selected_usb(tmp
     assert {arg for arg in launches if arg.startswith("--volume=")} == {
         f"--volume={repo}:{repo}:rw", f"--volume={state}:/var/lib/tinyrig:rw",
     }
-    assert [arg for arg in launches if arg.startswith("--device=")] == [
+    device_args = [
         "--device=/dev/bus/usb/003/012:/dev/bus/usb/003/012:rw",
     ]
+    if midi_sequencer:
+        device_args.append("--device=/dev/null:/dev/null:rw")
+    assert [arg for arg in launches if arg.startswith("--device=")] == device_args
     assert "--publish=127.0.0.1:9876:8765" in launches
     assert "test-inbox-password" not in launches
     assert {"--read-only", "--cap-drop=ALL", f"--user={os.getuid()}:{os.getgid()}"} <= set(launches)
