@@ -230,11 +230,31 @@ def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
             await runtime.complete(formatter, turn)
             await engine.step()
             assert (await engine.dispatch("task.show", {"id": task}))["status"] == "assigned"
+            objective = (await engine.dispatch("task.show", {"id": task}))["objective"]
+            waiting = await engine.dispatch("task.create", {
+                "objective": objective, "title": "Wait for formatter", "description": "Use checked output.",
+                "criteria": "Output accepted.", "dependencies": [task],
+            })
+            paused = await engine.dispatch("task.create", {
+                "objective": objective, "title": "Hold optional check", "description": "Check other output.",
+                "criteria": "Return evidence.",
+            })
+            await engine.dispatch("task.pause", {"id": paused["id"], "reason": "Wait for direction."})
+            with engine.db:
+                report = engine.store.enqueue("strategist", "maintenance", "Task cannot be assigned.", task_id=waiting["id"])
             clock.now += 1801
             await engine.step()
             assert [entry[0] for entry in runtime.turns] == ["formatter", "project_manager"]
             payload = json.loads(runtime.turns[-1][3].split("\n")[-1])
             assert task in payload["needs_attention"]
+            assert paused["id"] not in payload["needs_attention"]
+            assert payload["assignments_by_seat"]["formatter"] == [task]
+            assert payload["assignment_limit"] == 1
+            assert payload["open_maintenance_reports"] == [{"id": report["id"], "task_id": waiting["id"],
+                                                            "waiting_seconds": 1801}]
+            by_id = {entry["id"]: entry for entry in payload["assignments"]}
+            assert by_id[waiting["id"]]["waiting_for"] == "dependencies"
+            assert by_id[paused["id"]]["waiting_for"] == "paused"
             clock.now += 1801
             await engine.step()
             assert len(runtime.turns) == 2

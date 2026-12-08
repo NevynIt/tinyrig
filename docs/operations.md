@@ -120,6 +120,10 @@ The Strategist can send a TinyRig defect or missing capability to `maintenance` 
 
 The Project Manager or operator can run `tinyrig task close-failed TASK --reason "…"` to close an unsuccessful attempt and release its seat. The task retains its original owner, most recent submitted evidence, and decision history. Dependencies on the failed task stay unsatisfied.
 
+Use `tinyrig task pause TASK --reason "…"` and `tinyrig task unpause TASK` to record a hold on one task. The PM can also use those tools from its seat. TinyRig holds new assignment delivery, blocks task starts and managed writes, and tells the owner to stop at a safe checkpoint. Commands already in flight can finish. Lifting a hold preserves the assignment and any separate blocker. Task views and task-linked messages show the current hold.
+
+The watchdog gives the PM the wait reason and activity for open tasks, each seat's occupied slots, and the IDs and ages of pending maintenance reports.
+
 Send a question through Inbox for discussion. Check **Authorize work described in this message** when the wording is ready to turn into a project objective. The service records the approval, and the Strategist routes the objective ID to the Project Manager. The Project Manager breaks it into dependent tasks, assigns each owner, and accepts verified submissions. A finished Codex turn does not complete its task.
 
 | Action | Command |

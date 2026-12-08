@@ -60,3 +60,50 @@ def test_manager_closes_a_failed_attempt_and_frees_the_seat(tmp_path):
             await engine.close()
 
     asyncio.run(workflow())
+
+
+def test_task_pause_holds_delivery_and_managed_writes(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "example"
+    shutil.copytree(root / "examples/two-modules", repo)
+    project = config.load(root / "factory.toml", repo / "project.toml")
+
+    async def workflow():
+        engine = Engine(project, tmp_path / "project.db", now=lambda: 1000)
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            objective = (await engine.dispatch("objective.create", {"body": "Check the output."}))["id"]
+            task = (await engine.dispatch("task.create", {
+                "objective": objective, "title": "Check", "description": "Check build output.",
+                "criteria": "Return evidence.",
+            }))["id"]
+            await engine.dispatch("task.assign", {"id": task, "seat": "builder"})
+            reason = "Wait for the operator's decision."
+            held = await engine.dispatch("task.pause", {"id": task, "reason": reason})
+            assert held["paused"] and held["status"] == "assigned"
+            await engine.step()
+            started = native.active["builder"]
+            assert not started.writable and f"Paused: {reason}" in started.text
+            with pytest.raises(ValueError, match="unpause"):
+                await native.call("builder", "task.start", id=task)
+            await native.complete("builder")
+            assert "builder" not in native.active
+            assert (await engine.dispatch("seat.status", {"seat": "builder"}))["state"] == "idle"
+            await engine.dispatch("task.unpause", {"id": task})
+            await engine.step()
+            assert "Task hold: clear." in native.active["builder"].text
+            await native.complete("builder")
+            assert "Task assignment" in native.active["builder"].text
+            await native.call("builder", "task.start", id=task)
+            await engine.dispatch("task.pause", {"id": task, "reason": reason})
+            with pytest.raises(ValueError, match="started task"):
+                await native.call("builder", "file.write", path="out/receipt.txt", content="test")
+            await native.call("builder", "task.stall", id=task, reason="Input missing.")
+            current = await engine.dispatch("task.unpause", {"id": task})
+            assert not current["paused"] and current["status"] == "stalled"
+            assert current["reason"] == "Input missing."
+        finally:
+            await engine.close()
+
+    asyncio.run(workflow())

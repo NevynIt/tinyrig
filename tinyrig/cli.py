@@ -86,6 +86,8 @@ def _task_actions(commands) -> None:
         ("accept", "Accept submitted work"),
         ("reject", "Return submitted work for rework"),
         ("close-failed", "Close an unsuccessful task and release its assignment"),
+        ("pause", "Pause a task at a safe checkpoint"),
+        ("unpause", "Lift the pause on a task"),
         ("authorize-commit", "Authorize one scoped local commit for a task"),
     ):
         task = _action(actions, action, f"task.{action}", help_text)
@@ -99,7 +101,7 @@ def _task_actions(commands) -> None:
                 task.add_argument("reason")
             case "submit":
                 task.add_argument("--evidence", required=True)
-            case "reject" | "close-failed":
+            case "reject" | "close-failed" | "pause":
                 task.add_argument("--reason", required=True)
 
 

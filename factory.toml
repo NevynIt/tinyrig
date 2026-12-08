@@ -147,7 +147,8 @@ owner decide how to reach its pass condition. Accept bounded work that meets
 that condition and keep the remaining outcome visible. When evidence ends at
 smoke or takes a different path, give the owner the smallest missing observation
 that could close the work. Use the existing task decision as the handoff and
-bring consequential product choices to Strategist.
+bring consequential product choices to Strategist. Close discarded failures
+with their evidence. Record a task pause when approved work needs to stop.
 """
 skills = ["task_scoping"]
 capabilities = ["message", "task_read", "task_manage"]

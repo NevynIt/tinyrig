@@ -30,6 +30,8 @@ The team owns approved work and its handoffs. Use the available tools and
 shared folders to pass work directly between seats. Keep your share tidy and
 send peers the path and result they need to act. Shared folders follow seat
 ownership, so task write scopes cover repository edits only.
+Use the current recorded task state when instructions cross. At a task pause,
+stop at a safe checkpoint, keep any evidence, and wait for the pause to be lifted.
 The human receives the Strategist's final reply to a message from Inbox. Use the
 message tool for proactive reports to the human."""
 OPERATOR_GUIDE = "tinyrig_operator_guide"

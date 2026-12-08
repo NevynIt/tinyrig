@@ -14,7 +14,7 @@ from . import bench, files, gitops, governor, operations, usb
 from .codex import CodexError
 from .config import MAINTENANCE, Project, boolean, integer, number
 from .store import Store
-from .tasks import TaskBoard
+from .tasks import ACTIVE, TaskBoard
 
 LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
@@ -165,41 +165,76 @@ class Engine:
 
     def check_watchdog(self) -> None:
         settings = self.watchdog()
-        if not settings["enabled"] or self.now() < self.wdog_due:
+        now = self.now()
+        if not settings["enabled"] or now < self.wdog_due:
             return
-        self.wdog_due = self.now() + settings["interval_minutes"] * 60
+        self.wdog_due = now + settings["interval_minutes"] * 60
+        seats = {name: self.seat_status(name) for name in self.project.seats}
+        tasks = self.tasks.outstanding()
+        maintenance = [
+            {"id": message["id"], "task_id": message["task_id"],
+             "waiting_seconds": max(0, int(now - message["timestamp"]))}
+            for message in self.db.execute("""
+                SELECT id,task_id,timestamp FROM messages
+                WHERE recipient=? AND state='queued' ORDER BY id LIMIT 10
+            """, (MAINTENANCE,))
+        ]
         assignments, attention = [], []
-        for task in self.tasks.outstanding():
-            owner = task["owner"]
-            state = self.store.seat(owner)["state"] if owner in self.project.seats else None
-            if owner or task["ready"]:
-                brief = {key: task[key] for key in ("id", "status", "owner", "reason")}
-                brief["seat_state"] = state
-                assignments.append(brief)
-                if (task["status"] in ("backlog", "assigned", "submitted", "stalled")
-                    or state != "working"):
-                    attention.append(task["id"])
+        for task in tasks:
+            owner = seats.get(task["owner"], {})
+            waiting = self.watchdog_wait(task, owner)
+            brief = {key: task[key] for key in (
+                "id", "title", "status", "owner", "reason", "paused", "pause_reason", "dependencies",
+            )}
+            brief.update(waiting_for=waiting, seat_state=owner.get("state"),
+                         seconds_since_update=max(0, int(now - task["updated_at"])))
+            assignments.append(brief)
+            if waiting not in {"paused", "working"}:
+                attention.append(task["id"])
         manager = self.project.manager_seat
         with self.db:
-            self.store.save_setting("watchdog_checked", self.now())
+            self.store.save_setting("watchdog_checked", now)
             pending = self.db.execute(
                 """SELECT 1 FROM messages WHERE recipient=? AND kind='watchdog'
                    AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1""", (manager,),
             ).fetchone()
-            if attention and not pending:
-                seats = [self.store.seat(name) for name in self.project.seats]
+            if (attention or maintenance) and not pending:
                 self.store.enqueue("tinyrig", manager,
-                    "Watchdog. These approved tasks may need attention. Follow up where an owner needs evidence, a decision, or help with a blocker.\n"
+                    "Watchdog. Use the waiting reason, seat capacity and open maintenance reports to find the next decision or action. Respect task pauses.\n"
                     + json.dumps({
                         "needs_attention": attention[:40], "assignments": assignments[:40],
-                        "working": [seat["name"] for seat in seats if seat["state"] == "working"],
+                        "working": [name for name, seat in seats.items() if seat["state"] == "working"],
+                        "assignment_limit": self.project.max_active_per_seat,
+                        "assignments_by_seat": {
+                            name: [task["id"] for task in tasks if task["owner"] == name and task["status"] in ACTIVE]
+                            for name, seat in self.project.seats.items() if "task_report" in seat.capabilities
+                        },
+                        "open_maintenance_reports": maintenance,
                         "seat_errors": [
                             {"seat": seat["name"], "state": seat["state"]}
-                            for seat in seats if seat["state"] in {"error", "offline"}
+                            for seat in seats.values() if seat["state"] in {"error", "offline"}
                         ],
                         "budget": self.budget()["reason"],
                     }), kind="watchdog")
-                self.store.save_setting("watchdog_reminded", self.now())
+                self.store.save_setting("watchdog_reminded", now)
+
+    @staticmethod
+    def watchdog_wait(task, owner):
+        if task["paused"]:
+            return "paused"
+        if not task["ready"]:
+            return "dependencies"
+        if task["status"] == "submitted":
+            return "review"
+        if task["status"] == "stalled":
+            return "reported blocker"
+        if not task["owner"]:
+            return "assignment"
+        if owner.get("state") in {"budget-paused", "error", "offline"}:
+            return owner["state"]
+        if owner.get("active_task") == task["id"]:
+            return "working"
+        return "owner turn"
 
     def seat_status(self, name):
         row = dict(self.seat(name))
@@ -295,7 +330,9 @@ class Engine:
             return False
         if message["kind"] == "assignment":
             return budget["discretionary"]
-        if message["sender"] in {ADMIN, MAINTENANCE} or message["kind"] in {"authorization", "result", "watchdog"}:
+        if message["sender"] in {ADMIN, MAINTENANCE} or message["kind"] in {
+            "authorization", "result", "watchdog", "task-control",
+        }:
             return True
         if any(
             task["status"] in {"started", "stalled"} for task in self.tasks.active(name)
@@ -324,7 +361,8 @@ class Engine:
                 if not budget["admission_stopped"]:
                     busy += await self.request_handover(name)
                 continue
-            queued = self.store.queued(name)
+            queued = [row for row in self.store.queued(name) if not self.held_assignment(row)]
+            queued.sort(key=lambda row: row["kind"] != "task-control")
             # Choose the first admissible message so a paced assignment cannot hide urgent coordination.
             message = next((msg for msg in queued if self.allowed_delivery(msg, name, budget)), None)
             if message is None:
@@ -337,6 +375,10 @@ class Engine:
                 continue
             busy += await self.delivery_turn(name, message)
 
+    def held_assignment(self, message):
+        return (message["kind"] == "assignment" and message["task_id"] is not None
+                and self.tasks.get_task(message["task_id"])["pause_reason"] is not None)
+
     async def delivery_turn(self, name, message) -> bool:
         row = self.seat(name)
         thread = row["thread"]
@@ -347,8 +389,15 @@ class Engine:
             self.db.execute("UPDATE messages SET state='dispatching', thread=? WHERE id=?", (thread, message_id))
         seat = self.project.seats[name]
         header = f"TinyRig message {message_id} from {message['sender']} ({message['kind']})."
+        task_paused = False
         if message["task_id"]:
-            header += f"\nRelated task: {message['task_id']}."
+            task = self.tasks.get_task(message["task_id"])
+            task_paused = task["pause_reason"] is not None
+            header += f"\nRelated task: {message['task_id']}. Current task status: {task['status']}."
+            if task_paused:
+                header += f" Paused: {task['pause_reason']}"
+            else:
+                header += " Task hold: clear."
         if name == self.project.inbox_seat and message["sender"] == ADMIN:
             budget = self.budget()
             snapshot = {key: budget[key] for key in (
@@ -358,8 +407,8 @@ class Engine:
             ) if key in budget}
             header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
         text = f"{header}\n\n{message['body']}"
-        can_write = (bool(seat.write) or "environment_setup" in seat.capabilities) and message["kind"] != "handover" and any(
-            item["status"] in {"assigned", "started"} and (
+        can_write = (bool(seat.write) or "environment_setup" in seat.capabilities) and not task_paused and message["kind"] != "handover" and any(
+            not item["paused"] and item["status"] in {"assigned", "started"} and (
                 not item["write_scope"] or all(
                     any(root.is_relative_to(self.project.repository / scope) for scope in item["write_scope"])
                     for root in seat.write
@@ -628,6 +677,8 @@ class Engine:
             task = self.tasks.get_task(args["id"])
             if task["owner"] != actor or task["status"] != "started":
                 raise ValueError("A started task assigned to this seat is required")
+            if task["pause_reason"] is not None:
+                raise ValueError("This task is paused")
             if self.bench_running:
                 raise ValueError("Another host bench command is running")
             port_name = args.get("port")
@@ -787,7 +838,7 @@ class Engine:
     def scoped_write(self, seat, args):
         path = files.file_path(self.project, seat, args["path"], write=True)
         for task in self.tasks.active(seat.name):
-            if task["status"] != "started":
+            if task["status"] != "started" or task["paused"]:
                 continue
             if not task["write_scope"] or any(path.is_relative_to(Path(scope)) for scope in task["write_scope"]):
                 return files.write_file(self.project, seat, args["path"], args["content"])
@@ -816,6 +867,8 @@ class Engine:
 
     def commit_task(self, task_id):
         task = self.tasks.task(self.tasks.get_task(task_id))
+        if task["paused"]:
+            raise ValueError("This task is paused")
         name = task["owner"]
         if name not in self.project.seats or "git_commit" not in self.project.seats[name].capabilities:
             raise ValueError("This task has no assignee with Git commit authority")

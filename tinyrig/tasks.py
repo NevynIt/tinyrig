@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     owner TEXT,
     status TEXT NOT NULL DEFAULT 'backlog',
     reason TEXT,
+    pause_reason TEXT,
     evidence TEXT,
     result TEXT,
     created_at REAL NOT NULL,
@@ -115,6 +116,9 @@ class TaskBoard:
         self.enqueue = enqueue
         self.max_active = max_active
         self.db.executescript(SCHEMA)
+        if not any(column["name"] == "pause_reason" for column in self.db.execute("PRAGMA table_info(tasks)")):
+            with self.db:
+                self.db.execute("ALTER TABLE tasks ADD COLUMN pause_reason TEXT")
 
     def handle(self, op: str, args: dict, actor: str):
         if actor != "human" and actor not in self.seats:
@@ -157,6 +161,8 @@ class TaskBoard:
                     return self.review(op, args, actor)
                 case "task.close-failed":
                     return self.close_failed(args, actor)
+                case "task.pause" | "task.unpause":
+                    return self.set_pause(op, args, actor)
                 case _:
                     raise ValueError(f"Unknown task board operation {op}")
 
@@ -266,6 +272,7 @@ class TaskBoard:
         task["objective"] = identifier("O", task.pop("objective_seq"))
         task["dependencies"] = [identifier("T", dependency["seq"]) for dependency in dependencies]
         task["ready"] = all(dependency["status"] == "completed" for dependency in dependencies)
+        task["paused"] = task["pause_reason"] is not None
         task["write_scope"] = json.loads(task["write_scope"])
         return task
 
@@ -285,6 +292,8 @@ class TaskBoard:
 
     def assign(self, args: dict, actor: str) -> dict:
         row = self.get_task(args.get("id"))
+        if row["pause_reason"] is not None:
+            raise ValueError(f"Unpause {args['id']} before assigning it")
         self.assert_status(row, "backlog")
         seat = required_text(args, "seat")
         self.assert_assignable(self.task(row), seat, actor)
@@ -302,6 +311,8 @@ class TaskBoard:
         row = self.get_task(args.get("id"))
         if actor not in (row["owner"], "human"):
             raise ValueError("Only the assigned seat or human operator can report task progress")
+        if row["pause_reason"] is not None and op in {"task.start", "task.resume"}:
+            raise ValueError("The Project Manager or operator must unpause this task first")
         expected, status = REPORTS[op]
         self.assert_status(row, expected)
         changes = {"status": status}
@@ -322,7 +333,7 @@ class TaskBoard:
         row = self.get_task(args.get("id"))
         self.assert_status(row, "submitted")
         if op == "task.accept":
-            return self.change(row, actor, "accept", status="completed", result="accepted")
+            return self.change(row, actor, "accept", status="completed", result="accepted", pause_reason=None)
         self.assert_assignable(self.task(row), row["owner"], actor)
         task = self.change(row, actor, "reject", status="assigned", result="rejected",
                            evidence=None, reason=required_text(args, "reason"))
@@ -345,11 +356,28 @@ class TaskBoard:
                 evidence = json.loads(last["details"]).get("evidence")
         task = self.change(
             row, actor, "close-failed", status="failed", result="failed", reason=reason, evidence=evidence,
+            pause_reason=None,
             event_details={"previous_status": row["status"], "previous_result": row["result"],
                            "previous_reason": row["reason"]},
         )
         self.enqueue(actor, row["owner"], f"{task['id']} was closed as failed.\n\n{reason}",
                      task_id=task["id"], kind="result")
+        return task
+
+    def set_pause(self, op: str, args: dict, actor: str) -> dict:
+        row = self.get_task(args.get("id"))
+        if row["status"] in TERMINAL:
+            raise ValueError("This task is closed")
+        reason = required_text(args, "reason") if op == "task.pause" else None
+        if row["pause_reason"] == reason:
+            return self.task(row)
+        task = self.change(row, actor, op.removeprefix("task."), pause_reason=reason)
+        owner = row["owner"]
+        if owner is not None:
+            note = f"{task['id']} is paused. Stop at a safe checkpoint and preserve evidence.\n\n{reason}" if reason else (
+                f"The pause on {task['id']} was lifted. Check the current task and any remaining blockers."
+            )
+            self.enqueue(actor, owner, note, task_id=task["id"], kind="task-control")
         return task
 
     @staticmethod
