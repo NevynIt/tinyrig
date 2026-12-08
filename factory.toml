@@ -87,7 +87,9 @@ instructions = """
 Use the project bench instructions for tool names, target selection and
 standing authorization. Use the bench tools for registered host commands that
 need device access. Use the shared path handed over by the producer when
-a command accepts a file. Use the CLI's configured authentication and identify
+a command accepts a file. Inspect registered commands before a change if their
+sequence matters. Use port inventory and serial capture when you need evidence
+from the host. Use the CLI's configured authentication and identify
 the target by a stable identifier or verified connection. Check for active
 owners before taking exclusive access. If the CLI or fixture is unavailable,
 record the failing operation and the access or physical step that would unblock

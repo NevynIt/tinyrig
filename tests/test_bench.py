@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from test_engine_workflow import FakeCodex
-from tinyrig import bench, codex, config, files
+from tinyrig import bench, codex, config, files, usb
 from tinyrig.engine import Engine
 
 
@@ -58,10 +58,14 @@ def test_host_command_is_scoped_to_its_seat_and_started_task(bench_project, tmp_
         "input:{shared_file}",
     ]
     registry = tmp_path / "bench.toml"
+    review = tmp_path / "recipe.txt"
+    review.write_text("Read the fixture without programming it.")
     registry.write_text(
         "[commands.preflight]\ndescription = 'Probe check'\nargv = " + json.dumps(command)
+        + "\nreview = " + json.dumps([str(review)])
         + "\n[commands.program]\ndescription = 'Program target'\ntask = 'T999'\nargv = " + json.dumps(command)
         + "\n[commands.file-check]\ndescription = 'Read the shared fixture'\nargv = " + json.dumps(read_command)
+        + "\n[usb.target]\npath = '3-1.2'\nbaud = 115200"
     )
     registry.chmod(0o600)
     monkeypatch.setenv("SECRET", "must not pass through")
@@ -87,6 +91,9 @@ def test_host_command_is_scoped_to_its_seat_and_started_task(bench_project, tmp_
             with pytest.raises(ValueError, match="unavailable"):
                 await native.call("architect", "bench.run", id=task_id, name="preflight")
             assert (await native.call("hardware_testing", "bench.list"))[0]["name"] == "preflight"
+            inspected = await native.call("hardware_testing", "bench.inspect", name="preflight")
+            assert tuple(inspected["argv"]) == tuple(command)
+            assert inspected["sources"][str(review)] == review.read_text()
             with pytest.raises(ValueError, match="started task"):
                 await native.call("hardware_testing", "bench.run", id=task_id, name="preflight")
             await native.call("hardware_testing", "task.start", id=task_id)
@@ -132,7 +139,83 @@ def test_private_registry_and_command_timeout(bench_project, tmp_path):
     with pytest.raises(ValueError, match="private regular file"):
         bench.load(tmp_path, bench_project.repository)
     registry.chmod(0o600)
-    command = bench.load(tmp_path, bench_project.repository)["wait"]
+    command = bench.load(tmp_path, bench_project.repository).commands["wait"]
     result = asyncio.run(bench.run(command, tmp_path))
     assert result["timed_out"] and result["exit_code"] != 0
     assert result["output"] == "started\n"
+
+
+def test_serial_capture_follows_ports_and_correlates_command_output(tmp_path, monkeypatch):
+    import os
+    import pty
+    import termios
+    import tty
+
+    async def workflow():
+        port = usb.Port("3-1.2", 115200)
+        first, first_tty = pty.openpty()
+        second, second_tty = pty.openpty()
+        os.set_blocking(first_tty, False)
+        os.set_blocking(second_tty, False)
+        tty.setraw(first_tty)
+        tty.setraw(second_tty)
+        endpoints = iter(((first_tty, "ttyACM0"), (second_tty, "ttyACM1")))
+        connected = []
+
+        def reconnect(_port):
+            endpoint = next(endpoints, None)
+            if endpoint:
+                fd, name = endpoint
+                connected.append(name)
+                return fd, name, termios.tcgetattr(fd)
+            return None
+
+        monkeypatch.setattr(usb, "open_port", reconnect)
+        command = bench.Command("Run a host process", (sys.executable, "-c", "print('host phase')"), 4)
+        running = asyncio.create_task(bench.run(command, tmp_path, port=port))
+        try:
+            async with asyncio.timeout(2):
+                while len(connected) < 1:
+                    await asyncio.sleep(0.01)
+                os.write(first, b"before reconnect\n")
+                await asyncio.sleep(0.15)
+                os.close(first)
+                first = None
+                while len(connected) < 2:
+                    await asyncio.sleep(0.01)
+                os.write(second, b"after reconnect\n")
+            result = await running
+            assert result["output"] == "host phase\n" and result["exit_code"] == 0
+            assert result["output_events"][0]["at"] > 0
+            events = result["serial"]["events"]
+            assert [event["tty"] for event in events if event["event"] == "connected"] == connected
+            assert "before reconnect" in "".join(event.get("text", "") for event in events)
+            assert "after reconnect" in "".join(event.get("text", "") for event in events)
+        finally:
+            if first is not None:
+                os.close(first)
+            os.close(second)
+            if not running.done():
+                running.cancel()
+
+    asyncio.run(workflow())
+
+
+def test_usb_inventory_only_shows_ttys_on_the_configured_port(tmp_path, monkeypatch):
+    root = tmp_path / "usb"
+    tty_class = tmp_path / "tty"
+    for port in ("3-1.2", "3-1.3"):
+        device = root / port
+        device.mkdir(parents=True)
+        (device / "idVendor").write_text("1234\n")
+        (device / "idProduct").write_text("abc0\n")
+        (device / "interface").mkdir()
+    for number, name in enumerate(("3-1.2", "3-1.3")):
+        entry = tty_class / f"ttyACM{number}"
+        entry.mkdir(parents=True)
+        (entry / "device").symlink_to(root / name / "interface", target_is_directory=True)
+    monkeypatch.setattr(usb, "SYSFS", root)
+    monkeypatch.setattr(usb, "TTY_CLASS", tty_class)
+    current = usb.inventory(usb.Port("3-1.2", 115200))
+    assert current["vid_pid"] == "1234:abc0" and current["tty"] == ["ttyACM0"]
+    assert usb.inventory(usb.Port("3-1.4", None))["vid_pid"] is None

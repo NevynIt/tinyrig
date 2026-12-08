@@ -155,6 +155,11 @@ def _parser() -> argparse.ArgumentParser:
     messages = commands.add_parser("message", help="Inspect or retry delivery").add_subparsers(required=True)
     _action(messages, "list", "message.list", "Show recent messages for a seat").add_argument("seat")
     _action(messages, "retry", "message.retry", "Retry a failed or uncertain message").add_argument("id", type=int)
+    maintenance = commands.add_parser("maintenance", help="Read and reply to harness reports").add_subparsers(required=True)
+    _action(maintenance, "list", "maintenance.list", "List harness reports and replies")
+    reply = _action(maintenance, "reply", "maintenance.reply", "Reply to the Strategist about a harness report")
+    reply.add_argument("id", type=int)
+    reply.add_argument("body")
     return parser
 
 

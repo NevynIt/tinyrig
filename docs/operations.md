@@ -82,6 +82,18 @@ The seat discovers registered commands and invokes them by name on a started tas
 
 When a command takes an input file, put `{shared_file}` where its file path belongs in `argv`. The seat passes a path such as `builder/candidate.elf` relative to the project share in the `shared_file` field. TinyRig opens that file and supplies a Linux file-descriptor path to the command. The file stays in the producer's shared folder. For example, a command to count bytes uses `argv = ["/usr/bin/wc", "-c", "{shared_file}"]`.
 
+Set `review = []` on a bench command to expose its exact argument list through the bench inspection tool. Add trusted absolute script or configuration paths to that list if the seat needs to read them as well. Choose review content that the seat can see.
+
+Declare named physical USB ports in the same file. Hardware Testing can see the current USB identity and serial endpoint at each configured port. Set `baud` where the seat should be able to receive serial output.
+
+```toml
+[usb.target]
+path = "3-1.2"
+baud = 115200
+```
+
+The `path` is the Linux USB topology name in `/sys/bus/usb/devices`, which stays the same when the device reconnects to that port. The service account needs permission to open the corresponding tty. Hardware Testing can capture separately or pass the named port to a registered command that should run while serial is being captured. TinyRig timestamps command output and serial events in Unix seconds and records reconnects. A device without a tty can still appear in the port inventory.
+
 Restart to load the registry. Rotate an existing Hardware Testing conversation once when adding the bench capability to a deployed factory, so Codex receives the new tools. Check the command list with `tinyrig inspect hardware_testing` while the service is running.
 
 ### Inspect every prompt layer
@@ -97,6 +109,10 @@ Use the template's `base_prompt` to describe the judgment the profession owns. K
 Every seat has a folder at `shared/SEAT` in the project state directory outside Git. Seats can read one another’s shared files and manage their own folders. Use `$TINYRIG_SHARED/SEAT` from the shell or the shared file tools from any seat. Put the file there, send its path with the handoff, and clean it up when the team no longer needs it. Keep unfinished work in private scratch. The team handles routine tool use and file transfers. The operator handles scope approvals, decisions, and actions that require their physical or administrative access.
 
 The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
+
+### Report a harness issue
+
+The Strategist can send a TinyRig defect or missing capability to `maintenance` using the regular message tool and the relevant task ID. A maintainer can read the durable project mailbox with `tinyrig maintenance list` and reply with `tinyrig maintenance reply REPORT_ID "message"`. The reply goes straight to the Strategist's seat. This mailbox is available through TinyRig's control socket.
 
 ## Assign and verify work
 

@@ -5,13 +5,15 @@ import os
 import re
 import signal
 import stat
+import termios
+import time
 import tomllib
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import files
-from .config import NAME, integer, string, table
+from . import files, usb
+from .config import NAME, integer, string, strings, table
 
 OUTPUT_LIMIT = 32 * 1024
 SHARED_FILE = "{shared_file}"
@@ -23,29 +25,36 @@ class Command:
     argv: tuple[str, ...]
     timeout: int
     task: str | None = None
+    review: tuple[Path, ...] | None = None
 
     @property
     def accepts_shared_file(self) -> bool:
         return any(SHARED_FILE in argument for argument in self.argv[1:])
 
 
-def load(state: Path, repository: Path) -> dict[str, Command]:
+@dataclass(frozen=True)
+class Registry:
+    commands: dict[str, Command]
+    ports: dict[str, usb.Port]
+
+
+def load(state: Path, repository: Path) -> Registry:
     path = state / "bench.toml"
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return {}
+        return Registry({}, {})
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError(f"{path} must be a private regular file owned by the operator")
-        definition = table(tomllib.load(stream), str(path), {"commands"})
+        definition = table(tomllib.load(stream), str(path), {"commands", "usb"})
     commands = {}
     for name, spec in table(definition.get("commands", {}), "bench commands").items():
         label = f"bench command {name}"
         if NAME.fullmatch(name) is None:
             raise ValueError(f"{label}: use lowercase letters, digits, underscores or hyphens")
-        spec = table(spec, label, {"description", "argv", "timeout", "task"})
+        spec = table(spec, label, {"description", "argv", "timeout", "task", "review"})
         argv = spec.get("argv")
         if (not isinstance(argv, list) or not argv
                 or any(not isinstance(arg, str) or "\0" in arg for arg in argv)):
@@ -57,14 +66,56 @@ def load(state: Path, repository: Path) -> dict[str, Command]:
         task = spec.get("task")
         if task is not None and (not isinstance(task, str) or re.fullmatch(r"T[0-9]{3,}", task) is None):
             raise ValueError(f"{label}: task must be a TinyRig task ID")
+        review = None
+        if "review" in spec:
+            review = tuple(map(Path, strings(spec["review"], f"{label}.review")))
+            if len(review) > 8 or any(not item.is_absolute() for item in review):
+                raise ValueError(f"{label}: review takes up to eight absolute file paths")
         commands[name] = Command(
             string(spec.get("description"), f"{label}.description"), tuple(argv),
-            integer(spec.get("timeout", 30), f"{label}.timeout", 1, 300), task,
+            integer(spec.get("timeout", 30), f"{label}.timeout", 1, 300), task, review,
         )
-    return commands
+    ports = {}
+    for name, spec in table(definition.get("usb", {}), "bench USB ports").items():
+        label = f"bench USB port {name}"
+        if NAME.fullmatch(name) is None:
+            raise ValueError(f"{label}: use lowercase letters, digits, underscores or hyphens")
+        spec = table(spec, label, {"path", "baud"})
+        path = string(spec.get("path"), f"{label}.path")
+        if re.fullmatch(r"[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*", path) is None:
+            raise ValueError(f"{label}: use a Linux physical USB path such as 3-1.2")
+        baud = spec.get("baud")
+        if baud is not None and (type(baud) is not int or baud <= 0 or not hasattr(termios, f"B{baud}")):
+            raise ValueError(f"{label}: baud must be a supported serial rate")
+        ports[name] = usb.Port(path, baud)
+    return Registry(commands, ports)
 
 
-async def run(command: Command, state: Path, shared_file: str | None = None) -> dict:
+def inspect(command: Command) -> dict:
+    result = {"description": command.description, "task": command.task, "timeout": command.timeout,
+              "accepts_shared_file": command.accepts_shared_file}
+    if command.review is not None:
+        result["argv"] = command.argv
+        result["sources"] = {str(path): files.read_text(path.parent, Path(path.name))["content"]
+                             for path in command.review}
+    return result
+
+
+async def run(command: Command, state: Path, shared_file: str | None = None, port: usb.Port | None = None) -> dict:
+    if port is None:
+        return await run_process(command, state, shared_file)
+    finished = asyncio.Event()
+    capture = asyncio.create_task(usb.capture(port, command.timeout + 3, finished))
+    try:
+        await asyncio.sleep(0)
+        result = await run_process(command, state, shared_file, timestamps=True)
+    finally:
+        finished.set()
+        serial = await capture
+    return result | {"serial": serial}
+
+
+async def run_process(command: Command, state: Path, shared_file: str | None, *, timestamps: bool = False) -> dict:
     if command.accepts_shared_file and shared_file is None:
         raise ValueError("This host bench command requires a shared_file path")
     if shared_file is not None and not command.accepts_shared_file:
@@ -89,6 +140,7 @@ async def run(command: Command, state: Path, shared_file: str | None = None) -> 
             stderr=asyncio.subprocess.STDOUT,
         )
     output = bytearray()
+    events = []
     truncated = False
     timed_out = False
     complete = False
@@ -98,6 +150,8 @@ async def run(command: Command, state: Path, shared_file: str | None = None) -> 
                 take = min(len(chunk), OUTPUT_LIMIT - len(output))
                 output.extend(chunk[:take])
                 truncated |= take < len(chunk)
+                if timestamps and take and len(events) < 512:
+                    events.append({"at": time.time(), "text": chunk[:take].decode("utf-8", errors="replace")})
             await process.wait()
             complete = True
     except TimeoutError:
@@ -108,7 +162,10 @@ async def run(command: Command, state: Path, shared_file: str | None = None) -> 
                 os.killpg(process.pid, signal.SIGKILL)
             # Drain the transport before waiting, even if the command filled the pipe.
             await process.communicate()
-    return {
+    result = {
         "exit_code": process.returncode, "timed_out": timed_out,
         "output": output.decode("utf-8", errors="replace"), "truncated": truncated,
     }
+    if timestamps:
+        result["output_events"] = events
+    return result

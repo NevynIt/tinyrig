@@ -10,9 +10,9 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import bench, files, gitops, governor, operations
+from . import bench, files, gitops, governor, operations, usb
 from .codex import CodexError
-from .config import Project, boolean, integer, number
+from .config import MAINTENANCE, Project, boolean, integer, number
 from .store import Store
 from .tasks import TaskBoard
 
@@ -28,9 +28,9 @@ class Engine:
         self.project = project
         self.now = now
         self.state = database.parent
-        self.bench_commands = (
+        self.bench = (
             bench.load(self.state, project.repository)
-            if any("bench" in seat.capabilities for seat in project.seats.values()) else {}
+            if any("bench" in seat.capabilities for seat in project.seats.values()) else bench.Registry({}, {})
         )
         self.bench_running = False
         self.store = Store(database, list(project.seats), now, str(project.repository))
@@ -295,7 +295,7 @@ class Engine:
             return False
         if message["kind"] == "assignment":
             return budget["discretionary"]
-        if message["sender"] == ADMIN or message["kind"] in {"authorization", "result", "watchdog"}:
+        if message["sender"] in {ADMIN, MAINTENANCE} or message["kind"] in {"authorization", "result", "watchdog"}:
             return True
         if any(
             task["status"] in {"started", "stalled"} for task in self.tasks.active(name)
@@ -619,7 +619,7 @@ class Engine:
                 "shared.read", "shared.list",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
-            if op != "bench.run":
+            if op not in {"bench.run", "bench.capture"}:
                 result = await self.handle(op, args, actor)
                 if op == "message.send" and args["recipient"] == ADMIN:
                     self.explicit_replies.add((thread, turn))
@@ -628,24 +628,35 @@ class Engine:
             task = self.tasks.get_task(args["id"])
             if task["owner"] != actor or task["status"] != "started":
                 raise ValueError("A started task assigned to this seat is required")
-            command = self.bench_commands.get(args["name"])
-            if command is None:
-                raise ValueError("Unknown host bench command. Use the bench list tool.")
-            if command.task is not None and command.task != args["id"]:
-                raise ValueError(f"This host bench command is registered for {command.task}")
             if self.bench_running:
                 raise ValueError("Another host bench command is running")
-            shared_file = args.get("shared_file")
-            details = {"name": args["name"]}
-            if shared_file is not None:
-                details["shared_file"] = shared_file
+            port_name = args.get("port")
+            port = self.bench.ports.get(port_name)
+            if port_name is not None and (port is None or port.baud is None):
+                raise ValueError("Choose a USB port configured for serial capture")
+            details = {"port": port_name} if port else {}
+            if op == "bench.capture":
+                seconds = integer(args["seconds"], "capture seconds", 1, 60)
+                work = usb.capture(port, seconds)
+            else:
+                command = self.bench_command(args["name"])
+                if command.task is not None and command.task != args["id"]:
+                    raise ValueError(f"This host bench command is registered for {command.task}")
+                details["name"] = args["name"]
+                shared_file = args.get("shared_file")
+                if shared_file is not None:
+                    details["shared_file"] = shared_file
+                work = bench.run(command, self.state, shared_file, port)
             with self.db:
-                self.tasks.record(task["seq"], actor, "bench.run", self.now(), details)
+                self.tasks.record(task["seq"], actor, op, self.now(), details)
             self.bench_running = True
         receipt = {"error": "Interrupted"}
         try:
-            result = await bench.run(command, self.state, shared_file)
-            receipt = {key: value for key, value in result.items() if key != "output"}
+            result = await work
+            receipt = {key: value for key, value in result.items()
+                       if key in {"exit_code", "timed_out", "truncated"}}
+            if port:
+                receipt["serial_events"] = len(result.get("serial", result)["events"])
         except (OSError, ValueError, asyncio.CancelledError) as error:
             receipt = {"error": str(error) or "Cancelled"}
             raise
@@ -657,6 +668,12 @@ class Engine:
                                       details | receipt)
                 self.wake.set()
         return result
+
+    def bench_command(self, name):
+        command = self.bench.commands.get(name)
+        if command is None:
+            raise ValueError("Unknown host bench command. Use the bench list tool.")
+        return command
 
     async def dispatch(self, op: str, args: dict, actor: str = ADMIN):
         if actor != ADMIN:
@@ -675,6 +692,9 @@ class Engine:
         if recipient == ADMIN:
             if actor != self.project.inbox_seat:
                 raise ValueError("The Strategist is the human's messaging endpoint")
+        elif recipient == MAINTENANCE:
+            if actor != self.project.inbox_seat:
+                raise ValueError("The Strategist is the team's maintenance contact")
         else:
             self.seat(recipient)
         if recipient == actor:
@@ -685,6 +705,19 @@ class Engine:
             self.tasks.get_task(task_id)
         with self.db:
             return self.store.enqueue(actor, recipient, body, task_id)
+
+    def maintenance_reply(self, args):
+        message_id = integer(args.get("id"), "maintenance report ID", 1, (1 << 63) - 1)
+        report = self.store.message(message_id)
+        if report["recipient"] != MAINTENANCE:
+            raise ValueError("Choose a maintenance report")
+        body = self.message_body(args.get("body"))
+        with self.db:
+            self.db.execute("UPDATE messages SET state='processed' WHERE id=?", (message_id,))
+            return self.store.enqueue(
+                MAINTENANCE, self.project.inbox_seat, f"Maintenance report {message_id}\n\n{body}",
+                task_id=report["task_id"],
+            )
 
     @staticmethod
     def message_body(body):
@@ -835,7 +868,8 @@ class Engine:
                 seat = self.project.seats[name]
                 result = self.project.inspect(name) | {"tools": operations.native_tools(seat)}
                 if "bench" in seat.capabilities:
-                    result["bench_commands"] = {key: value.description for key, value in self.bench_commands.items()}
+                    result["bench_commands"] = {key: value.description for key, value in self.bench.commands.items()}
+                    result["bench_usb_ports"] = list(self.bench.ports)
                 return result
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)
@@ -849,6 +883,13 @@ class Engine:
                 return await self.stop(name)
             case "message.send":
                 return self.send(actor, args)
+            case "maintenance.list":
+                return [dict(row) for row in self.db.execute(
+                    "SELECT * FROM messages WHERE recipient=? OR sender=? ORDER BY id DESC LIMIT 100",
+                    (MAINTENANCE, MAINTENANCE),
+                )]
+            case "maintenance.reply":
+                return self.maintenance_reply(args)
             case "message.list":
                 self.seat(name)
                 return [dict(row) for row in self.db.execute(
@@ -938,7 +979,11 @@ class Engine:
             case "bench.list":
                 return [{"name": name, "description": command.description, "timeout": command.timeout,
                          "task": command.task, "accepts_shared_file": command.accepts_shared_file}
-                        for name, command in self.bench_commands.items()]
+                        for name, command in self.bench.commands.items()]
+            case "bench.inspect":
+                return bench.inspect(self.bench_command(args["name"]))
+            case "bench.devices":
+                return {name: usb.inventory(port) | {"baud": port.baud} for name, port in self.bench.ports.items()}
             case "git.commit":
                 return await self.commit_scoped(actor, args)
             case _:

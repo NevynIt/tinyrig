@@ -12,7 +12,7 @@ HANDOVER_FIELDS = (
 
 # Capability, description, required arguments, optional arguments.
 OPERATIONS = {
-    "message.send": ("message", "Send a message to a logical TinyRig seat or the human. The runtime supplies your sender identity.",
+    "message.send": ("message", "Send a message to a seat. The Strategist can also address human or maintenance. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
     "seat.list": ("message", "List logical seats, their current activity, and the task linked to each running turn when known.",
                   {}, {}),
@@ -63,8 +63,14 @@ OPERATIONS = {
                       {"path": TEXT}, {}),
     "bench.list": ("bench", "List the host commands available to this project and their input requirements.",
                    {}, {}),
-    "bench.run": ("bench", "Run a registered host command for your started hardware task. When it accepts a shared file, give the path relative to the project share, starting with the owning seat name.",
-                  {"id": TEXT, "name": TEXT}, {"shared_file": TEXT}),
+    "bench.inspect": ("bench", "Read a registered command and any review sources its configuration exposes, without executing it.",
+                      {"name": TEXT}, {}),
+    "bench.devices": ("bench", "Show the devices and serial endpoints currently present at the project's configured physical USB ports.",
+                      {}, {}),
+    "bench.capture": ("bench", "Listen for timestamped serial output at a named USB port in your started task. Follows the port when the device reconnects.",
+                      {"id": TEXT, "port": TEXT, "seconds": INT}, {}),
+    "bench.run": ("bench", "Run a registered host command in your started task. Pass a project-relative shared_file if accepted, and a configured USB port to record serial output during the command.",
+                  {"id": TEXT, "name": TEXT}, {"shared_file": TEXT, "port": TEXT}),
     "git.commit": ("git_commit", "Commit tracked files in your started task's scoped paths after explicit operator approval.",
                    {"id": TEXT, "message": TEXT}, {}),
     "skill.read": (None, "Read an on-demand procedure selected for your own role.",
