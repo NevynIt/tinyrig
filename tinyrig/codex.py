@@ -49,6 +49,11 @@ def _quote(value: str | Path) -> str:
 
 def _filesystem(cwd: Path, seat: SeatSpec, *, writable: bool) -> dict[str, str]:
     access = {":root": "deny", ":minimal": "read", str(cwd / seat.name): "read"}
+    if seat.shell:
+        access[str(cwd / seat.name / "scratch")] = "write"
+        access[str(cwd.parent / "toolchains")] = (
+            "write" if writable and "environment_setup" in seat.capabilities else "read"
+        )
     access.update(dict.fromkeys((str(path) for path in seat.read if path != seat.text_only_root), "read"))
     access.update(dict.fromkeys(map(str, seat.write), "write" if writable else "read"))
     return access
@@ -68,6 +73,7 @@ def render_config(cwd: Path, seats: Mapping[str, SeatSpec]) -> str:
         '', '[shell_environment_policy]', 'inherit = "core"',
         '', '[features]',
         *(f'{feature} = false' for feature in _DISABLED_FEATURES),
+        f'network_proxy = {str(any(seat.network_domains for seat in seats.values())).lower()}',
         '', '[permissions.tinyrig-deny.filesystem]',
         '":root" = "deny"', '":minimal" = "read"',
         '', '[permissions.tinyrig-deny.network]', 'enabled = false',
@@ -79,8 +85,14 @@ def render_config(cwd: Path, seats: Mapping[str, SeatSpec]) -> str:
             lines.extend([
                 '', f'[permissions.{profile}.filesystem]',
                 *(f'{_quote(path)} = {_quote(mode)}' for path, mode in sorted(filesystem.items())),
-                '', f'[permissions.{profile}.network]', 'enabled = false',
+                '', f'[permissions.{profile}.network]',
+                f'enabled = {str(bool(seat.network_domains)).lower()}',
             ])
+            if seat.network_domains:
+                lines.extend([
+                    f'[permissions.{profile}.network.domains]',
+                    *(f'{_quote(domain)} = "allow"' for domain in seat.network_domains),
+                ])
     return "\n".join(lines) + "\n"
 
 
@@ -115,8 +127,18 @@ class CodexRuntime:
         self._closing = False
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if any(seat.shell for seat in self.seats.values()):
+            toolchains = self.cwd.parent / "toolchains"
+            if toolchains.is_symlink():
+                raise CodexError(f"Toolchain directory must not be a symlink: {toolchains}")
+            toolchains.mkdir(mode=0o700, exist_ok=True)
         for name in self.seats:
             (self.cwd / name).mkdir(mode=0o700, exist_ok=True)
+            if self.seats[name].shell:
+                scratch = self.cwd / name / "scratch"
+                if scratch.is_symlink():
+                    raise CodexError(f"Scratch directory must not be a symlink: {scratch}")
+                scratch.mkdir(mode=0o700, exist_ok=True)
         (self.home / "config.toml").write_text(render_config(self.cwd, self.seats), encoding="utf-8")
         env = {**os.environ, "CODEX_HOME": str(self.home)}
         self._process = await asyncio.create_subprocess_exec(
@@ -151,6 +173,7 @@ class CodexRuntime:
         if (
             active_mcp
             or any(features.get(name) is not False for name in _DISABLED_FEATURES)
+            or features.get("network_proxy") != any(seat.network_domains for seat in self.seats.values())
             or (config.get("agents") or {}).get("enabled") is not False
             or skills.get("include_instructions") is not False
             or (skills.get("bundled") or {}).get("enabled") is not False
@@ -173,7 +196,11 @@ class CodexRuntime:
                     or profile.get("workspace_roots")
                 ):
                     raise CodexError(f"Unexpected effective filesystem permissions for {name}")
-                if (profile.get("network") or {}).get("enabled") is not False or profile.get("credentials"):
+                expected_network = {"enabled": bool(seat.network_domains)}
+                if seat.network_domains:
+                    expected_network["domains"] = dict.fromkeys(seat.network_domains, "allow")
+                network = {key: value for key, value in (profile.get("network") or {}).items() if value is not None}
+                if network != expected_network or profile.get("credentials"):
                     raise CodexError(f"Unexpected effective network or credential permissions for {name}")
 
     async def close(self) -> None:
@@ -212,6 +239,11 @@ class CodexRuntime:
         }
         if seat.model:
             params["model"] = seat.model
+        if seat.shell:
+            params["config"]["shell_environment_policy"] = {
+                "set": {"TMPDIR": str(self.cwd / seat.name / "scratch"),
+                        "TINYRIG_TOOLCHAINS": str(self.cwd.parent / "toolchains")},
+            }
         if seat.effort:
             params["config"]["model_reasoning_effort"] = seat.effort
         if self.auth_mode == "apiKey":

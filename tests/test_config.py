@@ -90,6 +90,7 @@ def test_compiles_role_and_provenance(config_files):
         "project.seats.alpha.instructions",
         "tinyrig.seat_identity",
         "tinyrig.file_permissions",
+        "tinyrig.shell_workspace",
         "tinyrig.routing_protocol",
     ]
     assert "\n\n".join(layer["text"] for layer in compiled["prompt_layers"]) == compiled["base_prompt"]

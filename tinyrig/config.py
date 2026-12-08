@@ -13,7 +13,7 @@ from typing import Any
 
 CAPABILITIES = frozenset({
     "message", "task_read", "task_report", "task_manage",
-    "file_read", "file_write", "build", "web_search", "git_commit", "bench",
+    "file_read", "file_write", "build", "web_search", "git_commit", "bench", "environment_setup",
 })
 PROTECTED = frozenset({".git", ".codex", ".agents", ".aws", ".tinyrig"})
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
@@ -44,7 +44,7 @@ TEMPLATE_FIELDS = {
 }
 SEAT_FIELDS = {
     "template", "instructions", "skills", "capabilities", "read", "write",
-    "web_search", "model", "effort",
+    "web_search", "model", "effort", "network_domains",
 }
 
 
@@ -76,6 +76,7 @@ class SeatSpec:
     parameters: dict[str, str] = field(default_factory=dict)
     prompt_layers: tuple[PromptLayer, ...] = ()
     text_only_root: Path | None = None
+    network_domains: tuple[str, ...] = ()
 
     @property
     def shell(self) -> bool:
@@ -140,7 +141,10 @@ class Project:
                 "read": [str(path) for path in seat.read],
                 "write": [str(path) for path in seat.write],
                 "shell": seat.shell,
-                "shell_network": False,
+                "toolchains": ("write on assignment" if "environment_setup" in seat.capabilities else "read")
+                if seat.shell else None,
+                "shell_network": bool(seat.network_domains),
+                "network_domains": list(seat.network_domains),
                 "web_search": seat.web_search,
                 "approvals": "never",
             },
@@ -281,6 +285,15 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
     use_web = boolean(instance.get("web_search", web_allowed and "web_search" in capabilities), f"{label}.web_search")
     if use_web and not (web_allowed and "web_search" in capabilities):
         raise ValueError(f"{label}: web_search expands its template permissions")
+    if "environment_setup" in capabilities and ("build" not in capabilities or grants["write"]):
+        raise ValueError(f"{label}: environment setup requires a shell and cannot own repository writes")
+    domains = tuple(dict.fromkeys(domain.lower() for domain in
+                                  strings(instance.get("network_domains", []), f"{label}.network_domains")))
+    if domains and "environment_setup" not in capabilities:
+        raise ValueError(f"{label}: shell network access requires environment setup capability")
+    if any(re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*", domain) is None
+           for domain in domains):
+        raise ValueError(f"{label}: network_domains must be exact DNS hostnames")
     model = template.get("model")
     if model is not None:
         model = string(model, f"template {template_name}.model")
@@ -323,13 +336,16 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         *(PromptLayer(source, substitute(value, bindings, label)) for source, value in instructions if value),
         PromptLayer("tinyrig.seat_identity", f"Your logical seat is {name}. Project repository: {repository}."),
         PromptLayer("tinyrig.file_permissions", f"Readable directories: {readable}. Writable directories: {writable}."),
+        *((PromptLayer("tinyrig.shell_workspace",
+                       "Use $TMPDIR for private shell scratch and $TINYRIG_TOOLCHAINS for shared tools."
+                       " The shell starts in your seat workspace."),) if "build" in capabilities else ()),
         PromptLayer("tinyrig.routing_protocol", routing),
     )
     return SeatSpec(
         name, template_name, "\n\n".join(layer.text for layer in layers),
         seat_skills, capabilities,
         grants["read"], grants["write"], use_web, model, effort, parameters, layers,
-        text_only_root=repository if repository in grants["read"] else None,
+        text_only_root=repository if repository in grants["read"] else None, network_domains=domains,
     )
 
 
@@ -429,6 +445,8 @@ def load(factory_path: Path, project_path: Path) -> Project:
         raise ValueError("the Project Manager must be declared with task_manage capability")
     if inbox == manager or any("task_manage" in seat.capabilities for seat in seats.values() if seat.name != manager):
         raise ValueError("the Project Manager is the distinct and sole task-management seat")
+    if sum("environment_setup" in seat.capabilities for seat in seats.values()) > 1:
+        raise ValueError("Only one Environment seat can own the shared toolchain directory")
 
     watchdog = policy(factory, definition, "watchdog", WatchdogPolicy())
     # Accept legacy occupancy settings so existing project files can still load.

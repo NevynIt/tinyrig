@@ -358,7 +358,7 @@ class Engine:
             ) if key in budget}
             header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
         text = f"{header}\n\n{message['body']}"
-        can_write = bool(seat.write) and message["kind"] != "handover" and any(
+        can_write = (bool(seat.write) or "environment_setup" in seat.capabilities) and message["kind"] != "handover" and any(
             item["status"] in {"assigned", "started"} and (
                 not item["write_scope"] or all(
                     any(root.is_relative_to(self.project.repository / scope) for scope in item["write_scope"])

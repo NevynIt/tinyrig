@@ -15,6 +15,7 @@ from tinyrig import codex
 def seat(name, **options):
     return SimpleNamespace(**{
         "name": name, "read": (), "write": (), "web_search": False, "text_only_root": None,
+        "capabilities": frozenset(), "network_domains": (),
         "shell": False, "model": None, "effort": None,
         "prompt": f"TinyRig replacement for {name}.", **options,
     })
@@ -36,6 +37,7 @@ def test_generated_codex_profile(tmp_path):
     assert profiles["tinyrig-write-implementer"] == {
         "filesystem": {
             ":root": "deny", ":minimal": "read", str(cwd / "implementer"): "read",
+            str(cwd / "implementer/scratch"): "write", str(cwd.parent / "toolchains"): "read",
             str(contract): "read", str(module): "write",
         },
         "network": {"enabled": False},
@@ -43,6 +45,7 @@ def test_generated_codex_profile(tmp_path):
     assert profiles["tinyrig-read-implementer"] == {
         "filesystem": {
             ":root": "deny", ":minimal": "read", str(cwd / "implementer"): "read",
+            str(cwd / "implementer/scratch"): "write", str(cwd.parent / "toolchains"): "read",
             str(contract): "read", str(module): "read",
         },
         "network": {"enabled": False},
@@ -50,6 +53,24 @@ def test_generated_codex_profile(tmp_path):
     assert profiles["tinyrig-read-manager"]["filesystem"] == {
         ":root": "deny", ":minimal": "read", str(cwd / "manager"): "read",
     }
+
+
+def test_environment_profile_limits_network_and_toolchain_writes(tmp_path):
+    environment = seat("environment", shell=True, capabilities={"environment_setup"},
+                       network_domains=("sdk.example.org",))
+    builder = seat("builder", shell=True)
+    cwd = tmp_path / "seats"
+    config = tomllib.loads(codex.render_config(cwd, {"environment": environment, "builder": builder}))
+    assert config["features"]["network_proxy"]
+    profiles = config["permissions"]
+    shared = str(cwd.parent / "toolchains")
+    assert profiles["tinyrig-write-environment"]["filesystem"][shared] == "write"
+    assert profiles["tinyrig-read-environment"]["filesystem"][shared] == "read"
+    assert profiles["tinyrig-write-builder"]["filesystem"][shared] == "read"
+    assert profiles["tinyrig-write-environment"]["network"] == {
+        "enabled": True, "domains": {"sdk.example.org": "allow"},
+    }
+    assert profiles["tinyrig-write-builder"]["network"] == {"enabled": False}
 
 
 @pytest.mark.parametrize("auth_mode", [None, "chatgpt", "apiKey"])

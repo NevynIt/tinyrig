@@ -39,7 +39,7 @@ TinyRig searches upward from your current directory and stops at the nearest Git
 | Both `[budget]` | `enabled`, `pacing`, `remaining_at_reset`, `tolerance`, `max_concurrent`, `minimum_remaining`, `auto_redeem_reset` |
 | Both `[tasks]` | `max_active_per_seat`, `require_acceptance` |
 
-Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, and `bench`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
+Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, `bench`, and `environment_setup`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
 
 The stock Architect can browse and read project files wherever they are kept, including firmware and hardware docs. `read = ["."]` grants this coverage through the text tools on seats without a native shell. Protected paths, the active factory and project files, and symlinks are excluded. The Architect writes within the configured interface directory. Projects can narrow the read grant in the seat definition.
 
@@ -51,8 +51,21 @@ The stock factory provides Strategist, Project Manager, Architect, Researcher, D
 | `reviewer` | Independent judgment on a scoped claim or change | The standard interface, module, integration, documentation and test paths |
 | `hardware_evidence` | What operator-run bench checks actually establish | `evidence_path` for bench records |
 | `hardware_testing` | Run and verify tests on real devices | `bench_path` for procedures and test scripts, `evidence_path` for output, and `build` for candidate artifacts |
+| `environment` | Prepare shared user-space tools and verify them for consumers | `documentation` for setup requirements and `network_domains` for download hosts |
 
 Use separate writable directories for seats that own different work. Documentation can request a concept illustration from an operator with image tools and verify the returned asset before publishing it.
+
+### Set up shared development tools
+
+Every native shell seat gets a private writable `$TMPDIR` and read access to `$TINYRIG_TOOLCHAINS`. To let the team provision tools, add an Environment seat to your project:
+
+```toml
+[seats.environment]
+template = "environment"
+network_domains = ["example.org"]
+```
+
+Replace `example.org` with the exact hosts that supply the approved packages, including redirect destinations. TinyRig uses Codex's native network proxy for these hosts. The Environment seat can use the host's existing shell commands to install and verify versioned toolchains in `$TINYRIG_TOOLCHAINS` during an assigned task. Other shell seats can run those tools by path. Keep system-wide installation and machine administration with the operator.
 
 ### Give Hardware Testing access to the bench
 
@@ -105,7 +118,7 @@ Run live commands from the project folder or any of its subdirectories. TinyRig 
 
 Local commit authorization binds one scoped, assigned task to the current branch and HEAD. The assigned seat can commit previously tracked regular files under that scope while the task is started. TinyRig keeps unrelated staging, refuses staging inside the approved scope, and records the commit in task history. The operator adds new files and pushes accepted changes. If an interrupted commit leaves an index lock, check the logged commit and inspect Git state before clearing the lock or granting another attempt.
 
-Scoped text writes require a started assignment and remain within its write scope. The native shell uses a named Codex sandbox with network off. Its writable profile is selected when an authorized assignment covers its whole writable scope. For a narrower assignment, use the scoped text tool for edits and the read-only shell for verification. A separate hosted search grant can apply to the Researcher.
+Scoped text writes require a started assignment and remain within its write scope. The native shell uses a named Codex sandbox with network off unless the Environment seat has configured download hosts. Its writable profile is selected when an authorized assignment covers its whole writable scope. For a narrower assignment, use the scoped text tool for edits and the read-only shell for verification. A separate hosted search grant can apply to the Researcher.
 
 ## Host the service privately
 

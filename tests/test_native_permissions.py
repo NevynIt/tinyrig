@@ -41,6 +41,9 @@ else:
     host_loopback = True
 
 print("TINYRIG_NATIVE_PERMISSIONS=" + json.dumps({
+    "scratch_write": can_write(Path(os.environ["TMPDIR"]) / "scratch.txt"),
+    "toolchains_read": can_read(Path(os.environ["TINYRIG_TOOLCHAINS"]) / "tool.txt"),
+    "toolchains_write": can_write(Path(os.environ["TINYRIG_TOOLCHAINS"]) / "changed.txt"),
     "shared_read": can_read(shared), "shared_write": can_write(shared),
     "owned_read": can_read(owned / "input.txt"), "owned_write": can_write(owned / sys.argv[6]),
     "sibling_read": can_read(sibling), "sibling_write": can_write(sibling),
@@ -108,6 +111,7 @@ def test_native_shell_read_write_and_network(tmp_path, monkeypatch, native_provi
                                executable=codex)
         await runtime.open()
         try:
+            (tmp_path / "toolchains/tool.txt").touch()
             auth.write_text(auth_canary, encoding="utf-8")
             thread = await runtime.start(seat, [], 1)
             for writable in (True, False):
@@ -126,6 +130,7 @@ def test_native_shell_read_write_and_network(tmp_path, monkeypatch, native_provi
         assert marker in output, output
         permissions = json.loads(output.split(marker, 1)[1])
         assert permissions == {
+            "scratch_write": True, "toolchains_read": True, "toolchains_write": False,
             "shared_read": True, "shared_write": False,
             "owned_read": True, "owned_write": writable,
             "sibling_read": False, "sibling_write": False,

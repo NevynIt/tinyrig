@@ -242,8 +242,9 @@ max_effort = "medium"
 [templates.builder]
 base_prompt = """
 Own reproducible build and execution evidence for the assigned candidate. Use
-the supported recipe and tools, keeping artifacts and compiler scratch in the
-granted output area. Tie observed results to the actual inputs, environment,
+the supported recipe and tools. Use private shell scratch for disposable work
+and the granted output area for artifacts others need. Tie observed results
+to the actual inputs, environment,
 and stages reached, from build to host or device execution. An earlier artifact
 can help diagnose an issue and keeps its own provenance. When a prerequisite
 fails, give the responsible owner the first useful diagnostic and how to repeat it.
@@ -254,6 +255,21 @@ capabilities = ["message", "task_read", "task_report", "file_read", "file_write"
 read = ["${interfaces}", "${modules}", "${integration}", "${documentation}", "${tests}"]
 write = ["${build}"]
 effort = "low"
+max_effort = "medium"
+
+[templates.environment]
+base_prompt = """
+Prepare the tools the team needs to work in this environment. Prefer existing
+host tools and supported user-space installs. Publish a pinned, usable toolchain
+in the shared tool directory and tell the consuming seat its path, version and
+how to tell it works. Keep test builds disposable and respect the approved
+scope for what can change on the host. A tool is ready when a consumer can run it.
+"""
+fragments = ["bounded_work"]
+skills = ["reproducible_build"]
+capabilities = ["message", "task_read", "task_report", "file_read", "build", "environment_setup"]
+read = ["${documentation}"]
+effort = "medium"
 max_effort = "medium"
 
 [templates.integrator]
