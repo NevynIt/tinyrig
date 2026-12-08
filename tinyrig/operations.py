@@ -12,6 +12,9 @@ HANDOVER_FIELDS = (
 
 # Capability, description, required arguments, optional arguments.
 OPERATIONS = {
+    "environment.packages.status": ("environment_setup", "Read the factory's managed package list and last rebuild result.", {}, {}),
+    "environment.packages.set": ("environment_setup", "Replace the managed package list for the factory image. Use a started assignment. TinyRig builds it and restarts after active work finishes.",
+                                 {"id": TEXT, "packages": TEXTS}, {}),
     "message.send": ("message", "Send a message to a seat. The Strategist can also address human or maintenance. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
     "seat.list": ("message", "List declared seats, their capabilities, and their current activity and linked tasks.",

@@ -5,9 +5,36 @@ from pathlib import Path
 import pytest
 
 from tinyrig import cli, config, factory_container, gitops, server, usb
+from tinyrig.container_packages import package_names
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("value", [["--option"], ["https://example.test/a.deb"], ["tree;pwd"], ["tree=1"], ["tree-"], "tree"])
+def test_managed_packages_only_accept_repository_package_names(value):
+    with pytest.raises(ValueError, match="Debian package names"):
+        package_names(value)
+
+
+def test_managed_package_layer_replaces_previous_layer(tmp_path, monkeypatch):
+    monkeypatch.setattr(factory_container, "podman", lambda _: ["podman"])
+    calls = []
+
+    def run(args):
+        if args[1] == "build":
+            calls.append((Path(args[-1]) / "Containerfile").read_text())
+        else:
+            calls.append(args)
+
+    monkeypatch.setattr(factory_container, "run_podman", run)
+    factory_container.build_packages({}, "localhost/fixture", ["tree", "tree"], "candidate")
+    factory_container.build_packages({}, "localhost/fixture", [], "candidate")
+    assert calls[0].startswith("FROM localhost/fixture:base\n")
+    assert "install -y --no-install-recommends tree &&" in calls[0]
+    assert "dpkg-query -W" in calls[0]
+    assert "-- tree > /opt/tinyrig/managed-packages.tsv" in calls[0]
+    assert calls[1] == ["podman", "tag", "localhost/fixture:base", "candidate"]
 
 
 def test_factory_container_can_initialize_and_clone_git(tmp_path, monkeypatch):
@@ -107,6 +134,8 @@ def test_factory_container_packages_the_standalone_codex_tool_host(tmp_path, mon
     contexts = []
 
     def build(args):
+        if args[1] == "tag":
+            return
         context = Path(args[-1])
         contexts.append((context.joinpath("codex").read_bytes(), context.joinpath(tool_host.name).read_bytes()))
         assert "COPY codex codex-code-mode-host /usr/local/bin/" in (context / "Containerfile").read_text()

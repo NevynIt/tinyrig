@@ -213,6 +213,31 @@ def test_inbox_budget_dials_stop_new_turns_and_preserve_reset_target(tmp_path):
 
     asyncio.run(verify())
 
+def test_package_restart_waits_for_active_work_and_holds_queued_turns(tmp_path):
+    async def verify():
+        clock = Clock()
+        engine = Engine(project(), tmp_path / "workspace.db", clock)
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            await created_task(engine)
+            await engine.step()
+            _, formatter, turn, _, _ = runtime.turns[-1]
+            assert await engine.dispatch("container.packages.drain", {}) == {"ready": False}
+            await engine.dispatch("message.send", {"recipient": "project_manager", "body": "Queued work"})
+            await runtime.complete(formatter, turn)
+            await engine.step()
+            assert len(runtime.turns) == 1
+            assert await engine.dispatch("container.packages.drain", {}) == {"ready": True}
+            await engine.dispatch("container.packages.finish", {})
+            await engine.step()
+            assert runtime.turns[-1][0] == "project_manager"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
     async def verify():
         clock = Clock()

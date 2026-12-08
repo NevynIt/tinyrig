@@ -1,6 +1,7 @@
 """Prepare and run an opted-in project in a rootless Podman container."""
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ from importlib.metadata import requires
 from pathlib import Path
 
 from . import config, gitops, server, usb
+from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 
 DEFAULTS = '''\
 base_image = "docker.io/library/debian:bookworm-slim"
@@ -30,6 +32,7 @@ packages = []
 '''
 CONTAINER_STATE = "/var/lib/tinyrig"
 MIDI_SEQUENCER = Path("/dev/snd/seq")
+MANAGED_PACKAGES = "managed-packages.json"
 
 
 def load_settings(state: Path, *, prepare: bool) -> dict:
@@ -88,13 +91,11 @@ def run_podman(args: list[str]) -> None:
 def prepare(settings: dict, state: Path, codex_bin: Path | None, auth_file: Path | None) -> None:
     base = config.string(settings.get("base_image", "docker.io/library/debian:bookworm-slim"), "base image")
     version = config.string(settings.get("codex_version", "0.174.0"), "Codex version")
-    packages = config.strings(settings.get("packages", []), "container packages")
+    packages = package_names(settings.get("packages", []))
     if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./_:@-]*", base) is None:
         raise ValueError("Use a valid Debian-compatible base image reference")
     if re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
         raise ValueError("Use a Codex release version such as 0.174.0")
-    if any(re.fullmatch(r"[a-z0-9][a-z0-9.+-]*", package) is None for package in packages):
-        raise ValueError("Use Debian package names in container.toml")
     dependencies = [item for item in requires("tinyrig") or () if "; extra" not in item]
     with tempfile.TemporaryDirectory(prefix="tinyrig-factory-build-") as temporary:
         context = Path(temporary)
@@ -128,7 +129,11 @@ COPY tinyrig /opt/tinyrig/tinyrig
 COPY tiny-entry /usr/local/bin/tinyrig
 ENV PYTHONPATH=/opt/tinyrig
 ''')
-        run_podman([*podman(settings), "build", "--pull=missing", "--tag", f"localhost/{image_name(state)}", temporary])
+        image = f"localhost/{image_name(state)}"
+        run_podman([*podman(settings), "build", "--pull=missing", "--tag", f"{image}:base", temporary])
+        saved = state / MANAGED_PACKAGES
+        managed = package_names(json.loads(saved.read_text())) if saved.is_file() else []
+        build_packages(settings, image, managed, image)
     if auth_file is not None:
         home = state / "codex"
         home.mkdir(mode=0o700, exist_ok=True)
@@ -141,7 +146,24 @@ ENV PYTHONPATH=/opt/tinyrig
     print(f"Container settings are in {state / 'container.toml'}")
 
 
-def start(settings: dict, state: Path, project: config.Project, port: int) -> None:
+def build_packages(settings: dict, image: str, packages: list[str], output: str) -> None:
+    packages = package_names(packages)
+    if not packages:
+        run_podman([*podman(settings), "tag", f"{image}:base", output])
+        return
+    names = " ".join(packages)
+    with tempfile.TemporaryDirectory(prefix="tinyrig-packages-") as directory:
+        (Path(directory) / "Containerfile").write_text(
+            f"FROM {image}:base\n"
+            f"RUN apt-get update -qq && {APT_INSTALL} {names} "
+            "&& dpkg-query -W -f='${binary:Package}\\t${Version}\\t${db:Status-Status}\\n' "
+            f"-- {names} > {PACKAGE_RECEIPT} "
+            "&& rm -rf /var/lib/apt/lists/*\n"
+        )
+        run_podman([*podman(settings), "build", "--pull=never", "--tag", output, directory])
+
+
+def start(settings: dict, state: Path, project: config.Project, port: int, *, manage_packages: bool = False) -> None:
     if not 1 <= port <= 65535:
         raise ValueError("Inbox port must be between 1 and 65535")
     for path in (project.project_path, project.factory_path):
@@ -161,6 +183,8 @@ def start(settings: dict, state: Path, project: config.Project, port: int) -> No
             f"--volume={project.repository}:{project.repository}:rw", f"--volume={state}:{CONTAINER_STATE}:rw",
             f"--workdir={project.repository}", f"--env=HOME={CONTAINER_STATE}",
             f"--env=TINYRIG_STATE_DIR={CONTAINER_STATE}"]
+    if manage_packages:
+        args.append("--env=TINYRIG_MANAGE_PACKAGES=1")
     if config.boolean(settings.get("keep_groups", False), "container keep_groups"):
         args.append("--group-add=keep-groups")
     if os.environ.get("TINYRIG_INBOX_PASSWORD"):
@@ -175,6 +199,56 @@ def start(settings: dict, state: Path, project: config.Project, port: int) -> No
             return
         time.sleep(0.2)
     raise ValueError(f"Factory control socket did not appear. Check podman logs {name}")
+
+
+def wait_removed(command: list[str], name: str) -> None:
+    for _ in range(120):
+        if subprocess.run([*command, "container", "exists", name], check=False).returncode == 1:
+            return
+        time.sleep(0.25)
+    raise ValueError("The previous factory container did not exit")
+
+
+def supervise(settings: dict, state: Path, project: config.Project, port: int) -> None:
+    from .cli import request
+
+    command = podman(settings)
+    name = image_name(state)
+    image = f"localhost/{name}"
+    base = subprocess.run([*command, "image", "exists", f"{image}:base"], check=False)
+    if base.returncode:
+        raise ValueError("Run container prepare before starting managed packages")
+    start(settings, state, project, port, manage_packages=True)
+    while (state / server.SOCKET_NAME).is_socket():
+        pending = request(state, "environment.packages.status", {})["request"]
+        if not pending or pending["state"] != "queued":
+            time.sleep(2)
+            continue
+        candidate = f"{image}:candidate"
+        previous = subprocess.check_output([*command, "image", "inspect", "--format", "{{.Id}}", image], text=True).strip()
+        try:
+            build_packages(settings, image, pending["packages"], candidate)
+        except ValueError as exc:
+            request(state, "container.packages.finish", {"error": str(exc)})
+            continue
+        while not request(state, "container.packages.drain", {})["ready"]:
+            time.sleep(1)
+        request(state, server.SHUTDOWN, {})
+        wait_removed(command, name)
+        try:
+            run_podman([*command, "tag", candidate, image])
+            start(settings, state, project, port, manage_packages=True)
+        except ValueError as exc:
+            run_podman([*command, "stop", "--ignore", name])
+            wait_removed(command, name)
+            run_podman([*command, "tag", previous, image])
+            start(settings, state, project, port, manage_packages=True)
+            request(state, "container.packages.finish", {"error": str(exc)})
+            continue
+        with tempfile.NamedTemporaryFile(mode="w", dir=state, delete=False) as manifest:
+            json.dump(pending["packages"], manifest)
+        os.replace(manifest.name, state / MANAGED_PACKAGES)
+        request(state, "container.packages.finish", {})
 
 
 def handle(options) -> None:
@@ -202,4 +276,7 @@ def handle(options) -> None:
     else:
         with server.service_lock(state):
             server._remove_stale_socket(state / server.SOCKET_NAME)
-        start(settings, state, project, options.inbox_port)
+        if options.manage_packages:
+            supervise(settings, state, project, options.inbox_port)
+        else:
+            start(settings, state, project, options.inbox_port)

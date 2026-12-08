@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 import time
 from dataclasses import replace
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from . import bench, files, gitops, governor, operations, usb
 from .codex import CodexError
+from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
 from .store import Store
 from .tasks import ACTIVE, TaskBoard
@@ -33,6 +35,7 @@ class Engine:
             if any("bench" in seat.capabilities for seat in project.seats.values()) else bench.Registry({}, {})
         )
         self.bench_running = False
+        self.package_drain_until = 0.0
         self.store = Store(database, list(project.seats), now, str(project.repository))
         self.db = self.store.db
         self.tasks = TaskBoard(
@@ -343,6 +346,8 @@ class Engine:
         return budget["discretionary"]
 
     async def deliver(self) -> None:
+        if self.now() < self.package_drain_until:
+            return
         budget = self.budget()
         busy = self.db.execute("SELECT COUNT(*) FROM seats WHERE active_turn IS NOT NULL").fetchone()[0]
         busy += self.db.execute("SELECT COUNT(*) FROM rotations WHERE phase='successor'").fetchone()[0]
@@ -969,6 +974,63 @@ class Engine:
 
     async def handle(self, op, args, actor):
         name = args.get("seat")
+        if op == "environment.packages.status":
+            return {
+                "enabled": os.environ.get("TINYRIG_MANAGE_PACKAGES") == "1",
+                "installed": self.store.setting("managed_packages", []),
+                "request": self.store.setting("package_request"),
+            }
+        if op == "environment.packages.set":
+            if os.environ.get("TINYRIG_MANAGE_PACKAGES") != "1":
+                raise ValueError("Start this container with managed packages enabled")
+            task = self.tasks.get_task(args["id"])
+            if actor == ADMIN or task["owner"] != actor or task["status"] != "started" or task["pause_reason"]:
+                raise ValueError("A started, unpaused Environment assignment is required")
+            packages = package_names(args["packages"])
+            existing = self.store.setting("package_request")
+            if existing and existing["state"] == "queued":
+                raise ValueError("A package rebuild is already queued")
+            if packages == self.store.setting("managed_packages", []):
+                return {"state": "applied", "packages": packages}
+            with self.db:
+                record = {"packages": packages, "seat": actor, "task": args["id"], "state": "queued"}
+                self.store.save_setting("package_request", record)
+            return record
+        if op in {"container.packages.drain", "container.packages.finish"}:
+            if actor != ADMIN:
+                raise ValueError("The host launcher owns package rebuilds")
+            if op.endswith(".drain"):
+                self.package_drain_until = self.now() + 15
+                busy = self.db.execute("SELECT 1 FROM seats WHERE active_turn IS NOT NULL").fetchone()
+                rotating = self.db.execute("SELECT 1 FROM rotations WHERE phase IN ('handover','successor')").fetchone()
+                return {"ready": not (busy or rotating or self.bench_running)}
+            record = self.store.setting("package_request")
+            if record and record["state"] == "queued":
+                error = args.get("error")
+                receipt = None
+                if not error and record["packages"] and PACKAGE_RECEIPT.is_file():
+                    rows = PACKAGE_RECEIPT.read_text().splitlines()
+                    receipt = {
+                        "command": f"{APT_INSTALL} {' '.join(record['packages'])}",
+                        "exit_code": 0,
+                        "packages": [
+                            dict(zip(("name", "version", "status"), row.split("\t"), strict=True))
+                            for row in rows
+                        ],
+                    }
+                with self.db:
+                    self.store.save_setting("package_request", record | {
+                        "state": "failed" if error else "applied", "error": error, "receipt": receipt,
+                    })
+                    if not error:
+                        self.store.save_setting("managed_packages", record["packages"])
+                    body = f"Factory package rebuild failed: {error}" if error else (
+                        f"The factory restarted with the managed packages: {', '.join(record['packages']) or '(empty list)'}. "
+                        "Use environment.packages.status for the Debian package receipt, then verify the tools in your current container."
+                    )
+                    self.store.enqueue("tinyrig", record["seat"], body, task_id=record["task"], kind="task-control")
+            self.package_drain_until = 0
+            return {"finished": True}
         if op == "task.close-failed":
             return self.close_failed_task(args, actor)
         if op == "task.assign":

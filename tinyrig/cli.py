@@ -150,6 +150,7 @@ def _parser() -> argparse.ArgumentParser:
     repository.add_argument("--clone", nargs=2, metavar=("REPO", "DIRECTORY"), help="Clone a configured TinyRig project first")
     repository.add_argument("--init-git", action="store_true", help="Initialize an empty Git repository in the project")
     container_start.add_argument("--inbox-port", type=int, default=8765, help="Publish Inbox on this host loopback port")
+    container_start.add_argument("--manage-packages", action="store_true", help="Supervise Environment package changes in the foreground")
     _action(commands, "stop", server.SHUTDOWN, "Stop the service")
     _action(commands, "status", "status", "Show project status")
     inspect = _action(commands, "inspect", "inspect", "Inspect a seat's resolved configuration")

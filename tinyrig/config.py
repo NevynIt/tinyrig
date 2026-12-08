@@ -363,6 +363,10 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
                        "Use $TMPDIR for private shell scratch and $TINYRIG_TOOLCHAINS for shared tools."
                        " Shared seat folders are under $TINYRIG_SHARED."
                        " The shell starts in your seat workspace."),) if "build" in capabilities else ()),
+        *((PromptLayer("tinyrig.environment_packages",
+                       "For system packages, use the factory package tools on a started assignment. "
+                       "Keep the managed list complete. TinyRig builds it and notifies you after a safe restart. "
+                       "Verify the result before reporting it ready."),) if "environment_setup" in capabilities else ()),
         PromptLayer("tinyrig.routing_protocol", routing),
     )
     return SeatSpec(
