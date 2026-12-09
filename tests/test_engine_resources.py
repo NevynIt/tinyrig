@@ -243,6 +243,93 @@ def test_package_restart_waits_for_active_work_and_holds_queued_turns(tmp_path):
     asyncio.run(verify())
 
 
+def test_ordinary_pm_turn_failure_leaves_other_work_eligible(tmp_path):
+    async def verify():
+        engine = Engine(project(), tmp_path / "pm.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        manager = project().manager_seat
+        try:
+            first = await engine.dispatch("message.send", {"recipient": manager, "body": "Review changes."})
+            await engine.step()
+            _, thread, turn, _, _ = runtime.turns[-1]
+            next_message = await engine.dispatch("message.send", {"recipient": manager, "body": "Check the roadmap."})
+            engine.emit("turn/completed", {"threadId": thread, "turn": {
+                "id": turn, "status": "failed", "error": {"message": "A temporary provider error"},
+            }})
+            await engine.step()
+            assert engine.store.message(first["id"])["state"] == "failed"
+            assert engine.store.message(next_message["id"])["state"] == "delivered"
+            assert runtime.turns[-1][1] == thread
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(tmp_path, restart):
+    async def verify():
+        clock = Clock()
+        database = tmp_path / "pm.db"
+        engine = Engine(project(), database, clock)
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        manager = engine.project.manager_seat
+        try:
+            task = await created_task(engine)
+            await engine.dispatch("task.start", {"id": task})
+            await engine.dispatch("task.submit", {"id": task, "evidence": "Review evidence."})
+            await engine.step()
+            _, thread, turn, _, _ = next(entry for entry in runtime.turns if entry[0] == manager)
+            failed = engine.db.execute("SELECT id FROM messages WHERE thread=? AND turn=?", (thread, turn)).fetchone()["id"]
+            related = await engine.dispatch("message.send", {"recipient": manager, "body": "Related review.", "task_id": task})
+            scope = await engine.dispatch("objective.create", {"body": "Coordinate documentation for the sample."})
+            notes = await engine.dispatch("task.create", {
+                "objective": scope["id"], "title": "Explain the example", "description": "Review the quick start.",
+                "criteria": "List the missing steps.",
+            })
+            independent = await engine.dispatch("message.send", {
+                "recipient": manager, "body": "Check the documentation queue.", "task_id": notes["id"],
+            })
+            flag = "This content was flagged for possible cybersecurity risk."
+            if restart:
+                with engine.db:
+                    engine.db.execute("UPDATE messages SET state='failed', error=? WHERE id=?", (flag, failed))
+                    engine.db.execute("UPDATE seats SET state='error', active_turn=NULL, error=? WHERE name=?", (flag, manager))
+                await engine.close()
+                engine = Engine(project(), database, clock)
+                runtime = Runtime(engine)
+                await engine.open(runtime)
+            else:
+                engine.emit("turn/completed", {"threadId": thread, "turn": {
+                    "id": turn, "status": "failed", "error": {"message": flag},
+                }})
+            await engine.step()
+            assert engine.store.message(failed)["state"] == "blocked"
+            assert engine.store.message(related["id"])["state"] == "held"
+            assert engine.store.message(independent["id"])["state"] == "delivered"
+            assert thread not in runtime.resumes and thread in runtime.archives
+            fresh = engine.seat_status(manager)
+            assert fresh["thread"] != thread and fresh["generation"] == 2
+            assert fresh["active_task"] == notes["id"]
+            [turn_start] = [entry for entry in runtime.turns if entry[1] == fresh["thread"]]
+            assert "Check the documentation queue." in turn_start[3]
+            assert all(text not in turn_start[3] for text in ("Review evidence.", "Related review."))
+            assert (await engine.dispatch("task.show", {"id": task}))["paused"]
+            with pytest.raises(ValueError, match="blocked"):
+                await engine.dispatch("message.retry", {"id": failed})
+            with pytest.raises(ValueError, match="blocked"):
+                await engine.dispatch("task.unpause", {"id": task})
+            held = next(item for item in (await engine.dispatch("inbox.task_summary", {}))["queues"]
+                        if item["seat"] == manager and item["task_ids"] == [task])
+            assert "blocked Project Manager" in held["reason"]
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_inbox_distinguishes_paused_work_from_active_turns_and_seat_errors(tmp_path):
     async def verify():
         engine = Engine(project(), tmp_path / "visibility.db", Clock())

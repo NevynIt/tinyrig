@@ -82,6 +82,7 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
 
     for key, singular, plural in (
         ("queued", "seat queued", "seats queued"),
+        ("held_messages", "message on hold", "messages on hold"),
         ("budget_waiting", "seat waiting on budget", "seats waiting on budget"),
         ("unavailable", "seat needs attention", "seats need attention"),
         ("open_tasks", "open task", "open tasks"),

@@ -16,13 +16,21 @@ from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
 from .store import Store
-from .tasks import ACTIVE, TaskBoard
+from .tasks import ACTIVE, TERMINAL, TaskBoard
 
 LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
 POLL_LIMITS_SECONDS = 60
 TURN_PENDING = "starting"
 ADMIN = "human"
+
+MANAGER_DELIVERY_HOLD = "Held after a blocked Project Manager turn"
+MANAGER_TASK_HOLD = "Codex blocked the Project Manager's review. Evidence is preserved."
+
+
+def provider_blocked(error: str | None) -> bool:
+    reason = (error or "").casefold()
+    return "policy violation" in reason or ("flagged for" in reason and ("risk" in reason or "safety" in reason))
 
 
 class Engine:
@@ -79,6 +87,37 @@ class Engine:
                 """, (task["id"],))
                 self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{task['id']}",))
 
+    def isolate_manager_turn(self, row, message):
+        name, thread = row["name"], row["thread"]
+        task = self.tasks.get_task(message["task_id"]) if message and message["task_id"] else None
+        with self.db:
+            if message:
+                self.db.execute("UPDATE messages SET state='blocked' WHERE id=?", (message["id"],))
+            # Retain queued context from the affected objective and messages without a scope.
+            self.db.execute("""
+                UPDATE messages SET state='held', error=? WHERE recipient=? AND state='queued'
+                AND NOT EXISTS (
+                    SELECT 1 FROM tasks WHERE printf('T%03d', seq)=messages.task_id AND objective_seq<>?
+                )
+            """, (MANAGER_DELIVERY_HOLD, name, task["objective_seq"] if task else None))
+            if task and task["status"] not in TERMINAL and task["pause_reason"] is None:
+                self.tasks.set_pause("task.pause", {"id": message["task_id"], "reason": MANAGER_TASK_HOLD}, "tinyrig")
+            self.db.execute("""
+                UPDATE seats SET thread=NULL, state='not-started', active_turn=NULL, error=NULL,
+                    used_tokens=NULL, context_window=NULL WHERE name=?
+            """, (name,))
+            self.db.execute("UPDATE generations SET archive_error='Archive pending' WHERE thread=?", (thread,))
+            self.db.execute("""
+                UPDATE rotations SET phase='failed', error=? WHERE seat=?
+            """, ("Project Manager session replaced after a blocked turn", name))
+        self.standing_seen.pop(thread, None)
+
+    def manager_held_tasks(self):
+        return {row["task_id"] for row in self.db.execute("""
+            SELECT DISTINCT task_id FROM messages WHERE recipient=? AND state IN ('held','blocked')
+            AND task_id IS NOT NULL
+        """, (self.project.manager_seat,))}
+
     def emit(self, method: str, payload: dict) -> None:
         self.events.put_nowait((method, payload))
         self.wake.set()
@@ -107,10 +146,22 @@ class Engine:
                 UPDATE rotations SET phase='failed', error='Runtime stopped during initialization or handover'
                 WHERE phase IN ('handover', 'successor')
             """)
+        manager = self.project.manager_seat
+        row = self.store.seat(manager)
+        if row["thread"] and not row["stopped"] and row["state"] == "error" and provider_blocked(row["error"]):
+            failure = self.db.execute("""
+                SELECT * FROM messages WHERE recipient=? AND thread=? AND state='failed' AND error=?
+                ORDER BY id DESC LIMIT 1
+            """, (manager, row["thread"], row["error"])).fetchone()
+            self.isolate_manager_turn(row, failure)
         for name in self.project.seats:
             row = self.store.seat(name)
-            if row["thread"] and not row["stopped"] and row["state"] != "error":
+            if row["stopped"]:
+                continue
+            if row["thread"] and row["state"] != "error":
                 await self.resume(name)
+            elif name == manager and not row["thread"] and row["generation"]:
+                await self.start(name)
         for row in self.db.execute(
             "SELECT seat, thread FROM generations WHERE archived_at IS NULL AND archive_error IS NOT NULL"
         ).fetchall():
@@ -202,7 +253,10 @@ class Engine:
         seats = {name: self.seat_status(name) for name in self.project.seats}
         tasks = self.tasks.outstanding()
         assignments, attention = [], []
+        review_holds = self.manager_held_tasks()
         for task in tasks:
+            if task["id"] in review_holds:
+                continue
             owner = seats.get(task["owner"], {})
             waiting = self.watchdog_wait(task, owner)
             brief = {key: task[key] for key in (
@@ -380,7 +434,11 @@ class Engine:
                  + (SELECT COUNT(*) FROM rotations WHERE phase='successor')
         """).fetchone()[0]
 
-    def delivery_wait(self, message, seat, budget, busy):
+    def delivery_wait(self, message, seat, budget, busy, held_tasks):
+        if message["state"] == "held" or (
+            seat["name"] == self.project.manager_seat and message["task_id"] in held_tasks
+        ):
+            return MANAGER_DELIVERY_HOLD
         if self.held_assignment(message):
             return "Task is paused"
         if seat["stopped"]:
@@ -425,7 +483,9 @@ class Engine:
                 if not budget["admission_stopped"]:
                     busy += await self.request_handover(name)
                 continue
-            queued = [row for row in self.store.queued(name) if not self.held_assignment(row)]
+            held_tasks = self.manager_held_tasks() if name == manager else set()
+            queued = [row for row in self.store.queued(name)
+                      if not self.held_assignment(row) and row["task_id"] not in held_tasks]
             queued.sort(key=lambda row: row["kind"] != "task-control")
             # Choose the first admissible message so a paced assignment cannot hide urgent coordination.
             message = next((msg for msg in queued if self.allowed_delivery(msg, name, budget)), None)
@@ -501,6 +561,11 @@ class Engine:
             self.set_state(name, "error", str(exc))
             if name == self.project.manager_seat:
                 self.wdog_due = self.now()
+                if provider_blocked(str(exc)):
+                    self.isolate_manager_turn(row, message)
+                    await self.start(name)
+                    await self.archive(thread)
+                    return False
             if message["kind"] == "handover":
                 await self.fail_rotation(name, str(exc))
             return False
@@ -695,9 +760,10 @@ class Engine:
                     answer = item.get("text", "")
                     break
         with self.db:
-            state = "offline" if row["stopped"] else "idle" if completed else "error"
+            available = completed or (name == self.project.manager_seat and not provider_blocked(error))
+            state = "offline" if row["stopped"] else "idle" if available else "error"
             self.db.execute("UPDATE seats SET active_turn=NULL,state=?,error=? WHERE name=?",
-                            (state, None if completed else error, name))
+                            (state, None if available else error, name))
             if message:
                 self.db.execute("UPDATE messages SET state=?,error=? WHERE id=?",
                                 ("processed" if completed else "failed", None if completed else error, message["id"]))
@@ -705,6 +771,11 @@ class Engine:
                     self.store.enqueue(name, ADMIN, answer)
         if not completed and name == self.project.manager_seat:
             self.wdog_due = self.now()
+            if not row["stopped"] and provider_blocked(error):
+                self.isolate_manager_turn(row, message)
+                await self.start(name)
+                await self.archive(thread)
+                return
         if message and message["kind"] == "handover":
             rotation = self.store.rotation(name)
             if completed and rotation and rotation["handover"]:
@@ -924,6 +995,7 @@ class Engine:
                                for seat in seats),
             "open_tasks": open_tasks,
             "stalled_tasks": stalled_tasks,
+            "held_messages": self.db.execute("SELECT COUNT(*) FROM messages WHERE state='held'").fetchone()[0],
         }
 
     def inbox_task_summary(self):
@@ -946,10 +1018,14 @@ class Engine:
 
         budget = self.budget()
         busy = self.occupied_turn_slots()
+        held_tasks = self.manager_held_tasks()
         groups = {}
         for name, seat in sorted(seats.items()):
-            for message in self.store.queued(name):
-                reason = self.delivery_wait(message, seat, budget, busy)
+            messages = self.db.execute("""
+                SELECT * FROM messages WHERE recipient=? AND state IN ('queued','held') ORDER BY id
+            """, (name,))
+            for message in messages:
+                reason = self.delivery_wait(message, seat, budget, busy, held_tasks)
                 entry = groups.setdefault((name, reason), {
                     "seat": name, "count": 0, "reason": reason, "task_ids": set(),
                 })
@@ -1170,6 +1246,12 @@ class Engine:
             self.assign_gate(name)
             if "task_report" not in self.project.seats[name].capabilities:
                 raise ValueError("Assigned seats must be able to report progress")
+        if op in {"task.accept", "task.reject", "task.unpause"}:
+            blocked_review = self.db.execute("""
+                SELECT 1 FROM messages WHERE recipient=? AND state='blocked' AND task_id=? LIMIT 1
+            """, (self.project.manager_seat, args.get("id"))).fetchone()
+            if blocked_review:
+                raise ValueError("Codex blocked the review of this task. Its result remains on hold.")
         if op == "task.reject":
             self.assign_gate(self.tasks.get_task(args.get("id"))["owner"])
         if op == "task.authorize-commit":
@@ -1230,14 +1312,17 @@ class Engine:
                 seat = self.seat_status(name)
                 budget = self.budget()
                 busy = self.occupied_turn_slots()
+                held_tasks = self.manager_held_tasks() if name == self.project.manager_seat else set()
                 rows = self.db.execute(
                     "SELECT * FROM messages WHERE sender=? OR recipient=? ORDER BY id DESC LIMIT 100",
                     (name, name),
                 )
-                return [dict(row) | {"delivery_wait": self.delivery_wait(row, seat, budget, busy)}
-                        if row["state"] == "queued" and row["recipient"] == name else dict(row) for row in rows]
+                return [dict(row) | {"delivery_wait": self.delivery_wait(row, seat, budget, busy, held_tasks)}
+                        if row["state"] in {"queued", "held"} and row["recipient"] == name else dict(row) for row in rows]
             case "message.retry":
                 message = self.store.message(args.get("id"))
+                if provider_blocked(message["error"]) or message["state"] == "blocked":
+                    raise ValueError("Codex blocked this delivery. The original delivery is preserved.")
                 if message["state"] not in {"failed", "uncertain"} or message["kind"] == "handover":
                     raise ValueError("Only failed or uncertain regular messages can be retried")
                 recipient = self.seat(message["recipient"])
