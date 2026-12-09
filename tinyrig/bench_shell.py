@@ -4,13 +4,15 @@ import os
 import re
 from pathlib import Path
 
+from . import usb_trace
 from .bench import Command, run_process
 from .config import integer
 from .usb import HOTPLUG_SERIAL, USBFS
 
 DEVICE_ENV = "TINYRIG_BENCH_DEVICES"
 DEVICE_PATH = re.compile(r"/dev/(?:bus/usb/\d{3}/\d{3}|tty(?:ACM|USB)\d+|snd/seq)")
-DEVICE_DIRECTORIES = (USBFS, HOTPLUG_SERIAL)
+ALSA_DEVICES = Path("/dev/snd")
+DEVICE_DIRECTORIES = (USBFS, HOTPLUG_SERIAL, ALSA_DEVICES)
 
 
 def devices() -> tuple[Path, ...]:
@@ -21,7 +23,7 @@ def devices() -> tuple[Path, ...]:
     )
 
 
-async def run(state: Path, seat: str, argv: list[str], timeout: int) -> dict:
+async def run(state: Path, seat: str, argv: list[str], timeout: int, trace_port: str | None = None) -> dict:
     selected = devices()
     if not selected:
         raise ValueError("No bench devices are mapped into this factory container")
@@ -54,4 +56,6 @@ async def run(state: Path, seat: str, argv: list[str], timeout: int) -> dict:
         args.extend(("--dev-bind", str(device), str(device)))
     args.extend(("--", *argv))
     command = Command("Run an assigned bench command", tuple(args), timeout)
+    if trace_port is not None:
+        return await usb_trace.around(state, seat, trace_port, lambda: run_process(command, state, None))
     return await run_process(command, state, None)

@@ -1,4 +1,5 @@
 import os
+import runpy
 import shutil
 from pathlib import Path
 
@@ -62,9 +63,11 @@ def test_factory_container_can_initialize_and_clone_git(tmp_path, monkeypatch):
         gitops.check_container_checkout(linked)
 
 
-@pytest.mark.parametrize("midi_sequencer,hotplug", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("midi_sequencer,hotplug,sound", [
+    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+])
 def test_factory_container_launch_mounts_only_project_state_and_selected_devices(
-    tmp_path, monkeypatch, midi_sequencer, hotplug,
+    tmp_path, monkeypatch, midi_sequencer, hotplug, sound,
 ):
     repo = tmp_path / "project"
     shutil.copytree(ROOT / "examples/two-modules", repo)
@@ -85,10 +88,16 @@ def test_factory_container_launch_mounts_only_project_state_and_selected_devices
 
     monkeypatch.setattr(usb, "device_node", resolve_device)
     if hotplug:
-        monkeypatch.setattr(factory_container, "hotplug_mounts", lambda _: [
+        mounts = [
             (Path("/dev/tinyrig/fixture/usb"), Path("/dev/bus/usb")),
             (Path("/dev/tinyrig/fixture/serial"), Path("/dev/bench-serial")),
-        ])
+        ]
+        if sound:
+            mounts.append((Path("/dev/tinyrig/fixture/sound"), Path("/dev/snd")))
+            monkeypatch.setattr(factory_container, "trace_mounts", lambda _: (
+                {"target": "3-1"}, ["--device=/dev/tinyrig/fixture/monitor/usbmon3:/dev/usbmon3:r"],
+            ))
+        monkeypatch.setattr(factory_container, "hotplug_mounts", lambda _: mounts)
     monkeypatch.setattr(factory_container, "podman", lambda _: ["podman"])
     launches = []
 
@@ -116,17 +125,46 @@ def test_factory_container_launch_mounts_only_project_state_and_selected_devices
     else:
         device_args.append("--device=/dev/bus/usb/003/012:/dev/bus/usb/003/012:rw")
         expected_nodes.append("/dev/bus/usb/003/012")
-    if midi_sequencer:
+    if midi_sequencer and not sound:
         device_args.append("--device=/dev/null:/dev/null:rw")
         expected_nodes.append("/dev/null")
     if hotplug:
         expected_nodes.extend(("/dev/bus/usb", "/dev/bench-serial"))
+    if sound:
+        volumes.add("--volume=/dev/tinyrig/fixture/sound:/dev/snd:ro,dev,noexec")
+        expected_nodes.append("/dev/snd")
+        device_args.append("--device=/dev/tinyrig/fixture/monitor/usbmon3:/dev/usbmon3:r")
+        assert '--env=TINYRIG_BENCH_TRACE_PORTS={"target": "3-1"}' in launches
     assert {arg for arg in launches if arg.startswith("--volume=")} == volumes
     assert [arg for arg in launches if arg.startswith("--device=")] == device_args
     assert f"--env=TINYRIG_BENCH_DEVICES={':'.join(expected_nodes)}" in launches
     assert "--publish=127.0.0.1:9876:8765" in launches
     assert "test-inbox-password" not in launches
     assert {"--read-only", "--cap-drop=ALL", f"--user={os.getuid()}:{os.getgid()}"} <= set(launches)
+
+
+def test_hotplug_audio_projects_only_selected_card_endpoints(tmp_path):
+    helper = runpy.run_path(str(ROOT / "scripts" / "tinyrig-usb-hotplug"))
+    sysfs = tmp_path / "class" / "sound"
+    sysfs.mkdir(parents=True)
+    target = tmp_path / "devices" / "3-1"
+    card = target / "3-1:1.2" / "sound" / "card2"
+    nodes = {
+        "controlC2": card,
+        "midiC2D0": card,
+        "pcmC2D0p": card,
+        "pcmC2D0c": card,
+        "pcmC3D0p": target / "3-1.1" / "3-1.1:1.0" / "sound" / "card3",
+        "controlC0": tmp_path / "devices" / "host" / "card0",
+        "seq": card,
+    }
+    for minor, (name, parent) in enumerate(nodes.items()):
+        node = parent / name
+        node.mkdir(parents=True)
+        (node / "dev").write_text(f"116:{minor}\n")
+        (sysfs / name).symlink_to(node)
+    exposed = dict(helper["endpoints"](sysfs, helper["SOUND_NODE"], target, Path("/dev/snd")))
+    assert exposed == {Path("/dev/snd") / name: f"116:{i}" for i, name in enumerate(tuple(nodes)[:4])}
 
 
 def test_factory_container_device_selection_fails_closed(tmp_path, monkeypatch):

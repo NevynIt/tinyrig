@@ -34,7 +34,7 @@ def device_node(name: str, port: Port) -> Path:
             (device / field).read_text().strip()
             for field in ("idVendor", "idProduct", "busnum", "devnum", "dev")
         )
-        if f"{vendor}:{product}" not in port.ids:
+        if port.ids != ("*",) and f"{vendor}:{product}" not in port.ids:
             raise ValueError(f"USB port {name} has unexpected device {vendor}:{product}")
         node = USBFS / f"{int(bus):03d}" / f"{int(address):03d}"
         info = node.stat(follow_symlinks=False)

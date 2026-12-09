@@ -11,7 +11,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import bench, bench_shell, files, gitops, governor, operations, usb
+from . import bench, bench_shell, files, gitops, governor, operations, usb, usb_trace
 from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
@@ -696,7 +696,10 @@ class Engine:
                 work = usb.capture(port, seconds)
             elif op == "bench.shell":
                 details["argv"] = args["argv"]
-                work = bench_shell.run(self.state, actor, args["argv"], args.get("timeout", 30))
+                trace_port = args.get("trace_port")
+                if trace_port is not None:
+                    details["trace_port"] = trace_port
+                work = bench_shell.run(self.state, actor, args["argv"], args.get("timeout", 30), trace_port)
             else:
                 command = self.bench_command(args["name"])
                 if command.task is not None and command.task != args["id"]:
@@ -1088,6 +1091,7 @@ class Engine:
                     result["bench_usb_ports"] = list(self.bench.ports)
                 if "bench_shell" in seat.capabilities:
                     result["bench_shell_devices"] = [str(path) for path in bench_shell.devices()]
+                    result["usb_trace_ports"] = usb_trace.ports()
                 return result
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)

@@ -14,7 +14,8 @@ from importlib.metadata import requires
 from pathlib import Path
 
 from . import config, gitops, server, usb
-from .bench_shell import DEVICE_DIRECTORIES, DEVICE_ENV
+from .bench_shell import ALSA_DEVICES, DEVICE_DIRECTORIES, DEVICE_ENV
+from .usb_trace import TRACE_ENV
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 
 DEFAULTS = '''\
@@ -31,9 +32,11 @@ packages = []
 # path = "3-1"
 # ids = ["2e8a:0003"]
 # serial = true
+# sound = true  # ALSA RawMIDI and PCM for this port (requires USB hotplug).
+# trace = true  # Filtered USB packet capture (requires hotplug and tcpdump).
 '''
 CONTAINER_STATE = "/var/lib/tinyrig"
-MIDI_SEQUENCER = Path("/dev/snd/seq")
+MIDI_SEQUENCER = ALSA_DEVICES / "seq"
 MANAGED_PACKAGES = "managed-packages.json"
 
 
@@ -56,13 +59,18 @@ def selected_usb(settings: dict) -> list[Path]:
     devices = []
     for name, spec in config.table(settings.get("usb", {}), "container USB devices").items():
         label = f"container USB device {name}"
-        spec = config.table(spec, label, {"path", "ids", "serial"})
+        spec = config.table(spec, label, {"path", "ids", "serial", "sound", "trace"})
         path = config.string(spec.get("path"), f"{label}.path")
         if re.fullmatch(r"[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*", path) is None:
             raise ValueError(f"{label}: use a Linux physical USB path such as 3-1.2")
         ids = config.strings(spec.get("ids"), f"{label}.ids")
-        if not ids or any(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", identity) is None for identity in ids):
-            raise ValueError(f"{label}: list one or more lowercase USB IDs such as 2e8a:0003")
+        if ids != ["*"] and (not ids or any(
+            re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", identity) is None for identity in ids
+        )):
+            raise ValueError(f'{label}: list lowercase USB IDs such as 2e8a:0003 or use ["*"] for any ID on this port')
+        for interface in ("sound", "trace"):
+            if config.boolean(spec.get(interface, False), f"{label}.{interface}"):
+                raise ValueError(f"{label}: {interface} requires USB hotplug")
         port = usb.Port(path, None, ids=tuple(ids))
         devices.append(usb.device_node(name, port))
         if config.boolean(spec.get("serial", False), f"{label}.serial"):
@@ -77,11 +85,42 @@ def hotplug_mounts(settings: dict) -> list[tuple[Path, Path]]:
     root = Path(config.string(value, "container usb_hotplug"))
     if root.parent != Path("/dev/tinyrig") or config.NAME.fullmatch(root.name) is None:
         raise ValueError("Use a prepared USB hotplug directory directly under /dev/tinyrig")
-    for path in (root.parent, root, root / "usb", root / "serial"):
+    ports = config.table(settings.get("usb", {}), "container USB devices")
+    sound_enabled = [
+        config.boolean(config.table(spec, f"USB port {name}").get("sound", False), f"USB port {name}.sound")
+        for name, spec in ports.items()
+    ]
+    sources = (root / "usb", root / "serial")
+    if any(sound_enabled):
+        sources += (root / "sound",)
+    for path in (root.parent, root, *sources):
         if (not path.is_dir() or path.is_symlink() or path.stat().st_uid != 0
                 or path.stat().st_mode & 0o022):
             raise ValueError(f"{path} must be a root-owned USB hotplug directory")
-    return list(zip((root / "usb", root / "serial"), DEVICE_DIRECTORIES, strict=True))
+    return list(zip(sources, DEVICE_DIRECTORIES[:len(sources)], strict=True))
+
+
+def trace_mounts(settings: dict) -> tuple[dict[str, str], list[str]]:
+    ports = config.table(settings.get("usb", {}), "container USB devices")
+    selected = {}
+    for name, spec in ports.items():
+        spec = config.table(spec, f"USB port {name}")
+        if config.boolean(spec.get("trace", False), f"USB port {name}.trace"):
+            path = config.string(spec.get("path"), f"USB port {name}.path")
+            if re.fullmatch(r"[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*", path) is None:
+                raise ValueError(f"USB port {name}: use a Linux physical USB path")
+            selected[name] = path
+    mounts = []
+    if selected:
+        root = Path(settings["usb_hotplug"]) / "monitor"
+        if not root.is_dir() or root.is_symlink() or root.stat().st_uid != 0 or root.stat().st_mode & 0o022:
+            raise ValueError(f"{root} must be a root-owned USB monitor directory")
+        for bus in sorted({path.split("-")[0] for path in selected.values()}):
+            monitor = root / f"usbmon{bus}"
+            if not monitor.is_char_device() or monitor.is_symlink():
+                raise ValueError(f"Run USB hotplug setup to prepare {monitor}")
+            mounts.append(f"--device={monitor}:/dev/{monitor.name}:r")
+    return selected, mounts
 
 
 def image_name(state: Path) -> str:
@@ -189,7 +228,8 @@ def start(settings: dict, state: Path, project: config.Project, port: int, *, ma
         gitops.check_container_checkout(project.repository)
     hotplug = hotplug_mounts(settings)
     devices = [] if hotplug else selected_usb(settings)
-    if config.boolean(settings.get("midi_sequencer", False), "container midi_sequencer"):
+    midi_sequencer = config.boolean(settings.get("midi_sequencer", False), "container midi_sequencer")
+    if midi_sequencer and all(destination != ALSA_DEVICES for _, destination in hotplug):
         if not MIDI_SEQUENCER.is_char_device() or not os.access(MIDI_SEQUENCER, os.R_OK | os.W_OK):
             raise ValueError(f"The service account needs read and write access to {MIDI_SEQUENCER} for ALSA MIDI")
         devices.append(MIDI_SEQUENCER)
@@ -208,6 +248,10 @@ def start(settings: dict, state: Path, project: config.Project, port: int, *, ma
         args.extend((f"--publish=127.0.0.1:{port}:8765", "--env=TINYRIG_INBOX_PASSWORD", "--env=TINYRIG_INBOX_USERNAME"))
     for source, destination in hotplug:
         args.append(f"--volume={source}:{destination}:ro,dev,noexec")
+    if hotplug:
+        trace_ports, monitors = trace_mounts(settings)
+        if trace_ports:
+            args.extend((f"--env={TRACE_ENV}={json.dumps(trace_ports)}", *monitors))
     for device in devices:
         args.append(f"--device={device}:{device}:rw")
     visible_devices = [*devices, *(destination for _, destination in hotplug)]

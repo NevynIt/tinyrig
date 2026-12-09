@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Install and refresh a factory's selected USB and serial nodes on Linux."""
+"""Install and refresh a factory's selected USB, serial and ALSA nodes on Linux."""
 
 import argparse
 import fcntl
@@ -9,6 +9,7 @@ import pwd
 import re
 import stat
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -19,6 +20,10 @@ LOCKS = Path("/run/tinyrig-usb")
 HELPER = Path("/usr/local/libexec/tinyrig-usb-hotplug")
 SYSFS = Path("/sys/bus/usb/devices")
 TTY = Path("/sys/class/tty")
+SOUND = Path("/sys/class/sound")
+USB_MONITOR = Path("/sys/class/usbmon")
+SERIAL_NODE = re.compile(r"tty(?:ACM|USB)[0-9]+")
+SOUND_NODE = re.compile(r"(?:controlC[0-9]+|(?:midi|ump)C[0-9]+D[0-9]+|pcmC[0-9]+D[0-9]+[cp])")
 
 
 def directory(path):
@@ -27,19 +32,49 @@ def directory(path):
         raise ValueError(f"{path} must be a root-owned directory")
 
 
+def endpoints(kind, pattern, device, destination):
+    root = device.resolve()
+    for endpoint in kind.glob("*"):
+        if not pattern.fullmatch(endpoint.name):
+            continue
+        location = endpoint.resolve()
+        if not location.is_relative_to(root):
+            continue
+        relative = location.relative_to(root).parts
+        if not relative or not (relative[0].startswith(f"{device.name}:") or relative[0] in {"sound", "tty"}):
+            continue
+        try:
+            yield destination / endpoint.name, (endpoint / "dev").read_text().strip()
+        except FileNotFoundError:
+            continue
+
+
+def replace_file(path, content, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(content)
+        os.fchmod(stream.fileno(), mode)
+    os.replace(stream.name, path)
+
+
 def sync(name):
-    definition = json.loads((CONFIG / f"{name}.json").read_text())
     directory(LOCKS)
     with (LOCKS / name).open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        definition = json.loads((CONFIG / f"{name}.json").read_text())
         root = ROOT / name
         directory(ROOT)
         directory(root)
-        usb, serial = root / "usb", root / "serial"
-        directory(usb)
-        directory(serial)
+        usb, serial, sound, monitor = (root / part for part in ("usb", "serial", "sound", "monitor"))
+        for path in (usb, serial, sound, monitor):
+            directory(path)
         selected = {}
         for port in definition["ports"]:
+            if port.get("trace", False):
+                name = f"usbmon{port['path'].split('-')[0]}"
+                try:
+                    selected[monitor / name] = (USB_MONITOR / name / "dev").read_text().strip()
+                except FileNotFoundError:
+                    pass
             device = SYSFS / port["path"]
             try:
                 vendor, product, bus, address, number = (
@@ -48,16 +83,19 @@ def sync(name):
                 )
             except FileNotFoundError:
                 continue
-            if f"{vendor}:{product}" not in port["ids"]:
+            if port["ids"] != ["*"] and f"{vendor}:{product}" not in port["ids"]:
                 continue
             selected[usb / f"{int(bus):03d}" / f"{int(address):03d}"] = number
             if port["serial"]:
-                for tty in TTY.iterdir():
-                    if re.fullmatch(r"tty(?:ACM|USB)[0-9]+", tty.name) and tty.resolve().is_relative_to(device.resolve()):
-                        try:
-                            selected[serial / tty.name] = (tty / "dev").read_text().strip()
-                        except FileNotFoundError:
-                            pass
+                selected.update(endpoints(TTY, SERIAL_NODE, device, serial))
+            if port.get("sound", False):
+                selected.update(endpoints(SOUND, SOUND_NODE, device, sound))
+        sequencer = SOUND / "seq" / "dev"
+        if definition.get("midi_sequencer", False):
+            try:
+                selected[sound / "seq"] = sequencer.read_text().strip()
+            except FileNotFoundError:
+                pass
         for path, number in selected.items():
             directory(path.parent)
             dev = os.makedev(*map(int, number.split(":")))
@@ -71,7 +109,7 @@ def sync(name):
             os.mknod(pending, stat.S_IFCHR | 0o600, dev)
             os.chown(pending, uid, -1)
             pending.replace(path)
-        for path in (*usb.glob("*/*"), *serial.iterdir()):
+        for path in (*usb.glob("*/*"), *serial.iterdir(), *sound.iterdir(), *monitor.iterdir()):
             if path not in selected and not path.is_dir():
                 path.unlink(missing_ok=True)
 
@@ -82,21 +120,32 @@ def install(name, source, owner):
     ports = []
     for spec in settings.get("usb", {}).values():
         path, ids, serial = spec["path"], spec["ids"], spec.get("serial", False)
+        sound = spec.get("sound", False)
+        trace = spec.get("trace", False)
         if (re.fullmatch(r"[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*", path) is None
-                or not ids or any(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", value) is None for value in ids)
-                or type(serial) is not bool):
-            raise ValueError("Invalid USB physical port, ID, or serial setting")
-        ports.append({"path": path, "ids": ids, "serial": serial})
+                or not isinstance(ids, list) or not ids or (ids != ["*"] and any(
+                    re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", value) is None for value in ids
+                ))
+                or any(type(option) is not bool for option in (serial, sound, trace))):
+            raise ValueError("Invalid USB physical port, ID, or interface setting")
+        ports.append({"path": path, "ids": ids, "serial": serial, "sound": sound, "trace": trace})
     if not ports:
         raise ValueError("Configure at least one USB port in container.toml")
+    midi_sequencer = settings.get("midi_sequencer", False)
+    if type(midi_sequencer) is not bool:
+        raise ValueError("midi_sequencer must be true or false")
+    midi_sequencer = midi_sequencer and any(port["sound"] for port in ports)
+    if any(port["trace"] for port in ports):
+        subprocess.run(["modprobe", "usbmon"], check=True)
+        replace_file(Path("/etc/modules-load.d/tinyrig-usbmon.conf"), b"usbmon\n", 0o644)
     uid = pwd.getpwnam(owner).pw_uid
     if uid == 0:
         raise ValueError("Use the unprivileged factory account")
     directory(CONFIG)
     HELPER.parent.mkdir(parents=True, exist_ok=True)
-    HELPER.write_bytes(Path(__file__).read_bytes())
-    HELPER.chmod(0o755)
-    (CONFIG / f"{name}.json").write_text(json.dumps({"uid": uid, "ports": ports}) + "\n")
+    replace_file(HELPER, Path(__file__).read_bytes(), 0o755)
+    definition = {"uid": uid, "ports": ports, "midi_sequencer": midi_sequencer}
+    replace_file(CONFIG / f"{name}.json", (json.dumps(definition) + "\n").encode(), 0o644)
     with Path(f"/etc/udev/rules.d/99-tinyrig-usb-{name}.rules").open("w") as rules:
         command = f'RUN+="{HELPER} sync {name}"'
         for port in ports:
@@ -104,8 +153,13 @@ def install(name, source, owner):
             rules.write(f'ACTION=="add|change|remove", SUBSYSTEM=="usb", ENV{{DEVTYPE}}=="usb_device", KERNEL=="{path}", {command}\n')
             if port["serial"]:
                 rules.write(f'ACTION=="add|change|remove", SUBSYSTEM=="tty", ENV{{DEVPATH}}=="*/{path}/{path}:*/*", {command}\n')
+            if port["sound"]:
+                rules.write(f'ACTION=="add|change|remove", SUBSYSTEM=="sound", ENV{{DEVPATH}}=="*/{path}/{path}:*/*", {command}\n')
+        if midi_sequencer:
+            rules.write(f'ACTION=="add|change|remove", SUBSYSTEM=="sound", KERNEL=="seq", {command}\n')
     with Path(f"/etc/tmpfiles.d/tinyrig-usb-{name}.conf").open("w") as tmpfiles:
-        for path in (ROOT, ROOT / name, ROOT / name / "usb", ROOT / name / "serial"):
+        root = ROOT / name
+        for path in (ROOT, root, root / "usb", root / "serial", root / "sound", root / "monitor"):
             tmpfiles.write(f"d {path} 0755 root root -\n")
     subprocess.run(["udevadm", "control", "--reload"], check=True)
     sync(name)
