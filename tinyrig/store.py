@@ -4,6 +4,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+DELIVERY_HOLD = "Held after a blocked Codex turn"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS seats (
     name TEXT PRIMARY KEY,
@@ -81,13 +83,44 @@ class Store:
         )
 
     def enqueue(self, sender, recipient, body, task_id=None, kind="message", *, processed=False):
+        state = "processed" if processed or recipient == "human" else "queued"
+        error = None
+        if state == "queued" and task_id and kind != "task-control":
+            blocked = self.db.execute("""
+                SELECT 1 FROM messages WHERE task_id=? AND state='blocked' LIMIT 1
+            """, (task_id,)).fetchone()
+            if blocked:
+                state, error = "held", DELIVERY_HOLD
         result = self.db.execute(
-            """INSERT INTO messages (sender, recipient, body, task_id, timestamp, kind, state)
-               VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *""",
-            (sender, recipient, body, task_id, self.now(), kind,
-             "processed" if processed or recipient == "human" else "queued"),
+            """INSERT INTO messages (sender, recipient, body, task_id, timestamp, kind, state, error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""",
+            (sender, recipient, body, task_id, self.now(), kind, state, error),
         )
         return dict(result.fetchone())
+
+    def blocked_tasks(self):
+        return {row["task_id"] for row in self.db.execute("""
+            SELECT DISTINCT task_id FROM messages WHERE state='blocked' AND task_id IS NOT NULL
+        """)}
+
+    def restore_held_submissions(self, manager):
+        with self.db:
+            self.db.execute("""
+                UPDATE messages AS held SET state='queued', error=NULL
+                WHERE held.state='held' AND held.kind='result' AND held.recipient=?
+                  AND held.thread IS NULL AND held.turn IS NULL AND held.error IN (?, ?)
+                  AND EXISTS (
+                      SELECT 1 FROM tasks WHERE printf('T%03d', seq)=held.task_id
+                      AND status='submitted' AND pause_reason IS NULL
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM messages AS blocked WHERE blocked.task_id=held.task_id AND blocked.state='blocked'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM messages AS newer WHERE newer.task_id=held.task_id
+                      AND newer.recipient=held.recipient AND newer.kind='result' AND newer.id>held.id
+                  )
+            """, (manager, DELIVERY_HOLD, "Held after a blocked Project Manager turn"))
 
     def seat(self, name):
         return self.db.execute("SELECT * FROM seats WHERE name=?", (name,)).fetchone()

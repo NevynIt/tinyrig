@@ -286,6 +286,7 @@ def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(t
         await engine.open(runtime)
         manager = engine.project.manager_seat
         try:
+            await engine.dispatch("watchdog.disable", {})
             task = await created_task(engine)
             await engine.dispatch("task.start", {"id": task})
             await engine.dispatch("task.submit", {"id": task, "evidence": "Review evidence."})
@@ -293,19 +294,24 @@ def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(t
             _, thread, turn, _, _ = next(entry for entry in runtime.turns if entry[0] == manager)
             failed = engine.db.execute("SELECT id FROM messages WHERE thread=? AND turn=?", (thread, turn)).fetchone()["id"]
             related = await engine.dispatch("message.send", {"recipient": manager, "body": "Related review.", "task_id": task})
-            scope = await engine.dispatch("objective.create", {"body": "Coordinate documentation for the sample."})
+            scope = (await engine.dispatch("task.show", {"id": task}))["objective"]
             notes = await engine.dispatch("task.create", {
-                "objective": scope["id"], "title": "Explain the example", "description": "Review the quick start.",
+                "objective": scope, "title": "Explain the example", "description": "Review the quick start.",
                 "criteria": "List the missing steps.",
             })
-            independent = await engine.dispatch("message.send", {
-                "recipient": manager, "body": "Check the documentation queue.", "task_id": notes["id"],
-            })
+            await engine.dispatch("task.assign", {"id": notes["id"], "seat": "normalizer"})
+            await engine.dispatch("task.start", {"id": notes["id"]})
+            await engine.dispatch("task.submit", {"id": notes["id"], "evidence": "Checked the quick start offline."})
+            independent = engine.db.execute(
+                "SELECT id FROM messages WHERE task_id=? AND kind='result'", (notes["id"],),
+            ).fetchone()["id"]
             flag = "This content was flagged for possible cybersecurity risk."
             if restart:
                 with engine.db:
                     engine.db.execute("UPDATE messages SET state='failed', error=? WHERE id=?", (flag, failed))
                     engine.db.execute("UPDATE seats SET state='error', active_turn=NULL, error=? WHERE name=?", (flag, manager))
+                    engine.db.execute("UPDATE messages SET state='held', error=? WHERE id=?",
+                                      ("Held after a blocked Project Manager turn", independent))
                 await engine.close()
                 engine = Engine(project(), database, clock)
                 runtime = Runtime(engine)
@@ -317,13 +323,15 @@ def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(t
             await engine.step()
             assert engine.store.message(failed)["state"] == "blocked"
             assert engine.store.message(related["id"])["state"] == "held"
-            assert engine.store.message(independent["id"])["state"] == "delivered"
+            assert engine.store.message(independent)["state"] == "delivered"
             assert thread not in runtime.resumes and thread in runtime.archives
             fresh = engine.seat_status(manager)
             assert fresh["thread"] != thread and fresh["generation"] == 2
             assert fresh["active_task"] == notes["id"]
             [turn_start] = [entry for entry in runtime.turns if entry[1] == fresh["thread"]]
-            assert "Check the documentation queue." in turn_start[3]
+            assert "Checked the quick start offline." in turn_start[3]
+            assert not engine.watchdog()["enabled"]
+            assert engine.db.execute("SELECT COUNT(*) FROM messages WHERE kind='watchdog'").fetchone()[0] == 0
             assert all(text not in turn_start[3] for text in ("Review evidence.", "Related review."))
             assert (await engine.dispatch("task.show", {"id": task}))["paused"]
             with pytest.raises(ValueError, match="blocked"):
@@ -333,6 +341,14 @@ def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(t
             held = next(item for item in (await engine.dispatch("inbox.task_summary", {}))["queues"]
                         if item["seat"] == manager and item["task_ids"] == [task])
             assert "blocked Codex turn" in held["reason"]
+            routed = await engine.dispatch("message.send", {
+                "recipient": "normalizer", "body": "More about the blocked review.", "task_id": task,
+            })
+            assert routed["state"] == "held"
+            with engine.db:
+                stop = engine.store.enqueue("tinyrig", "formatter", "Stop at the task hold.",
+                                            task_id=task, kind="task-control")
+            assert stop["state"] == "queued"
         finally:
             await engine.close()
 

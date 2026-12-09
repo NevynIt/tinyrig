@@ -15,7 +15,7 @@ from . import bench, bench_shell, files, gitops, governor, operations, sessions,
 from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
-from .store import Store
+from .store import DELIVERY_HOLD, Store
 from .tasks import ACTIVE, TERMINAL, TaskBoard
 
 LOG = logging.getLogger(__name__)
@@ -24,7 +24,6 @@ POLL_LIMITS_SECONDS = 60
 TURN_PENDING = "starting"
 ADMIN = "human"
 
-DELIVERY_HOLD = "Held after a blocked Codex turn"
 TASK_HOLD = "Codex blocked a turn on this task. Evidence is preserved."
 
 
@@ -94,22 +93,23 @@ class Engine:
         with self.db:
             if message:
                 self.db.execute("UPDATE messages SET state='blocked' WHERE id=?", (message["id"],))
-            if task and task["status"] not in TERMINAL and task["pause_reason"] is None:
-                self.tasks.set_pause("task.pause", {"id": message["task_id"], "reason": TASK_HOLD}, "tinyrig")
             if task and task["owner"] == name and task["status"] in ACTIVE:
-                paused = self.tasks.get_task(message["task_id"])
                 self.tasks.change(
-                    paused, "tinyrig", "release-blocked-assignment", owner=None, status="backlog",
+                    task, "tinyrig", "release-blocked-assignment", owner=None, status="backlog",
+                    pause_reason=task["pause_reason"] or TASK_HOLD,
                     event_details={"previous_owner": name, "previous_status": task["status"]},
                 )
                 self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{message['task_id']}",))
-            # Retain queued context from the affected objective and messages without a scope.
-            self.db.execute("""
-                UPDATE messages SET state='held', error=? WHERE recipient=? AND state='queued'
-                AND NOT EXISTS (
-                    SELECT 1 FROM tasks WHERE printf('T%03d', seq)=messages.task_id AND objective_seq<>?
-                )
-            """, (DELIVERY_HOLD, name, task["objective_seq"] if task else None))
+            elif task and task["status"] not in TERMINAL and task["pause_reason"] is None:
+                if task["owner"] and task["status"] in ACTIVE:
+                    self.tasks.set_pause("task.pause", {"id": message["task_id"], "reason": TASK_HOLD}, "tinyrig")
+                else:
+                    self.tasks.change(task, "tinyrig", "pause", pause_reason=TASK_HOLD)
+            if task:
+                self.db.execute("""
+                    UPDATE messages SET state='held', error=?
+                    WHERE state='queued' AND task_id=? AND kind<>'task-control'
+                """, (DELIVERY_HOLD, message["task_id"]))
             self.db.execute("""
                 UPDATE seats SET thread=NULL, state=CASE WHEN stopped THEN 'offline' ELSE 'idle' END,
                     active_turn=NULL, error=NULL,
@@ -128,12 +128,6 @@ class Engine:
             ORDER BY id DESC LIMIT 1
         """, (row["name"], row["thread"], row["error"])).fetchone()
         self.isolate_blocked_session(row, failure)
-
-    def held_tasks(self, seat=None):
-        return {row["task_id"] for row in self.db.execute("""
-            SELECT DISTINCT task_id FROM messages WHERE state IN ('held','blocked')
-            AND task_id IS NOT NULL AND (? IS NULL OR recipient=?)
-        """, (seat, seat))}
 
     def emit(self, method: str, payload: dict) -> None:
         self.events.put_nowait((method, payload))
@@ -169,6 +163,7 @@ class Engine:
                 self.isolate_recorded_block(row)
             elif row["thread"] and not row["stopped"] and not row["active_turn"]:
                 self.set_state(name, "idle")
+        self.store.restore_held_submissions(self.project.manager_seat)
         for row in self.db.execute(
             "SELECT seat, thread FROM generations WHERE archived_at IS NULL AND archive_error IS NOT NULL"
         ).fetchall():
@@ -272,7 +267,7 @@ class Engine:
         seats = {name: self.seat_status(name) for name in self.project.seats}
         tasks = self.tasks.outstanding()
         assignments, attention = [], []
-        review_holds = self.held_tasks()
+        review_holds = self.store.blocked_tasks()
         for task in tasks:
             if task["id"] in review_holds:
                 continue
@@ -535,8 +530,8 @@ class Engine:
                  + (SELECT COUNT(*) FROM rotations WHERE phase='successor')
         """).fetchone()[0]
 
-    def delivery_wait(self, message, seat, budget, busy, held_tasks):
-        if message["state"] == "held" or message["task_id"] in held_tasks:
+    def delivery_wait(self, message, seat, budget, busy):
+        if message["state"] == "held":
             return DELIVERY_HOLD
         if self.held_assignment(message):
             return "Task is paused"
@@ -586,9 +581,7 @@ class Engine:
                 if not budget["admission_stopped"] and await self.prepare_seat(row):
                     busy += await self.request_handover(name)
                 continue
-            held_tasks = self.held_tasks(name)
-            queued = [row for row in self.store.queued(name)
-                      if not self.held_assignment(row) and row["task_id"] not in held_tasks]
+            queued = [row for row in self.store.queued(name) if not self.held_assignment(row)]
             queued.sort(key=lambda row: row["kind"] != "task-control")
             # Choose the first admissible message so a paced assignment cannot hide urgent coordination.
             message = next((msg for msg in queued if self.allowed_delivery(msg, name, budget)), None)
@@ -1134,12 +1127,11 @@ class Engine:
         busy = self.occupied_turn_slots()
         groups = {}
         for name, seat in sorted(seats.items()):
-            held_tasks = self.held_tasks(name)
             messages = self.db.execute("""
                 SELECT * FROM messages WHERE recipient=? AND state IN ('queued','held') ORDER BY id
             """, (name,))
             for message in messages:
-                reason = self.delivery_wait(message, seat, budget, busy, held_tasks)
+                reason = self.delivery_wait(message, seat, budget, busy)
                 entry = groups.setdefault((name, reason), {
                     "seat": name, "count": 0, "reason": reason, "task_ids": set(),
                 })
@@ -1432,17 +1424,17 @@ class Engine:
                 seat = self.seat_status(name)
                 budget = self.budget()
                 busy = self.occupied_turn_slots()
-                held_tasks = self.held_tasks(name)
                 rows = self.db.execute(
                     "SELECT * FROM messages WHERE sender=? OR recipient=? ORDER BY id DESC LIMIT 100",
                     (name, name),
                 )
-                return [dict(row) | {"delivery_wait": self.delivery_wait(row, seat, budget, busy, held_tasks)}
+                return [dict(row) | {"delivery_wait": self.delivery_wait(row, seat, budget, busy)}
                         if row["state"] in {"queued", "held"} and row["recipient"] == name else dict(row) for row in rows]
             case "message.retry":
                 message = self.store.message(args.get("id"))
-                if provider_blocked(message["error"]) or message["state"] == "blocked":
-                    raise ValueError("Codex blocked this delivery. The original delivery is preserved.")
+                if (provider_blocked(message["error"]) or message["state"] == "blocked"
+                        or (message["kind"] != "task-control" and message["task_id"] in self.store.blocked_tasks())):
+                    raise ValueError("Codex blocked this delivery or its task. The original delivery is preserved.")
                 if message["state"] not in {"failed", "uncertain"} or message["kind"] == "handover":
                     raise ValueError("Only failed or uncertain regular messages can be retried")
                 recipient = self.seat(message["recipient"])
