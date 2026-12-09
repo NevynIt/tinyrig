@@ -17,6 +17,7 @@ from pathlib import Path
 from . import config
 from .codex import CodexError, CodexRuntime
 from .engine import Engine
+from .deployment import Deployment
 from .inbox import start_inbox
 
 LOG = logging.getLogger(__name__)
@@ -148,7 +149,7 @@ async def serve(
 async def _run(project, state, socket_path, *, password, port, executable, inbox_host):
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
-    engine = Engine(project, state / "project.db")
+    engine = Engine(project, state / "project.db", extensions=Deployment(project, state))
     runtime = CodexRuntime(state / "codex", state / "environments", project.seats, engine.emit, engine.tool, executable)
     clients = set()
     control = inbox = pump = shutdown = None

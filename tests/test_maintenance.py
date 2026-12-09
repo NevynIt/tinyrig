@@ -8,7 +8,7 @@ from tinyrig.engine import Engine
 from tinyrig.standing import FILENAME, MAX_BYTES
 
 
-def test_retires_maintenance_route_and_legacy_manager_assignment(demo):
+def test_retires_maintenance_route_and_keeps_legacy_note(demo):
     project, database = demo
     manager = project.manager_seat
     project = replace(project, seats=project.seats | {
@@ -22,13 +22,12 @@ def test_retires_maintenance_route_and_legacy_manager_assignment(demo):
             "objective": scope["id"], "title": "Check the pipeline", "description": "Use the example.",
             "criteria": "Return the result.",
         })
-        assignment = {"id": task["id"], "seat": manager}
+        assignment = {"id": task["id"], "owner": manager}
         with pytest.raises(ValueError, match="execution seat"):
-            await engine.dispatch("task.assign", assignment)
+            await engine.dispatch("task.update", assignment)
         with engine.db:
             row = engine.tasks.get_task(task["id"])
-            previous = engine.tasks.change(row, "human", "assign", owner=manager, status="assigned")
-            engine.tasks.send_assignment(previous, "human")
+            engine.tasks.change(row, "human", "assign", owner=manager, status="assigned")
             report = engine.store.enqueue("strategist", "maintenance", "Legacy report.")
         await engine.close()
 
@@ -39,8 +38,8 @@ def test_retires_maintenance_route_and_legacy_manager_assignment(demo):
             [stored] = await engine.dispatch("maintenance.list", {})
             assert (stored["id"], stored["body"], stored["state"]) == (report["id"], "Legacy report.", "obsolete")
             current = await engine.dispatch("task.show", {"id": task["id"]})
-            assert current["owner"] is None and current["paused"] and current["status"] == "backlog"
-            assert current["history"][-1]["details"]["previous_owner"] == manager
+            assert current["owner"] == manager and current["status"] == "assigned"
+            assert current["history"][-1]["action"] == "assign"
             assert not engine.store.queued(manager)
             await engine.dispatch("inbox.send", {"body": "Is the pipeline ready?"})
             await engine.step()

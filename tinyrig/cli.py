@@ -60,50 +60,27 @@ def _seat_actions(commands) -> None:
 
 
 def _task_actions(commands) -> None:
-    actions = commands.add_parser("task", help="Manage the structured backlog").add_subparsers(required=True)
+    actions = commands.add_parser("task", help="Record and inspect advisory task notes").add_subparsers(required=True)
     listing = _action(actions, "list", "task.list", "List tasks")
     listing.add_argument("--status")
     listing.add_argument("--seat")
     log = _action(actions, "log", "task.log", "Export chronological task history")
     log.add_argument("id", metavar="TASK", nargs="?", help="Restrict the export to one task")
     log.add_argument("--format", choices=("json", "csv"), default="json")
-    create = _action(actions, "create", "task.create", "Create a task under an approved objective")
+    create = _action(actions, "create", "task.create", "Record a task note")
     create.add_argument("--title", required=True)
-    create.add_argument("--description", required=True)
-    create.add_argument("--criteria", required=True)
-    create.add_argument("--objective", required=True, help="Approved objective ID")
-    create.add_argument("--priority", type=int)
-    create.add_argument("--depends-on", dest="dependencies", metavar="ID", action="append")
-    create.add_argument("--write-scope", metavar="PATH", action="append")
-    for action, help_text in (
-        ("show", "Show a task and its history"),
-        ("assign", "Assign a task to a declared seat"),
-        ("prioritize", "Set a task's priority"),
-        ("start", "Report a task started"),
-        ("stall", "Report a blocker"),
-        ("resume", "Resume a stalled task"),
-        ("submit", "Submit a task with evidence"),
-        ("accept", "Accept submitted work"),
-        ("reject", "Return submitted work for rework"),
-        ("close-failed", "Close an unsuccessful task and release its assignment"),
-        ("obe", "Mark a task overtaken by events and keep its evidence"),
-        ("pause", "Pause a task at a safe checkpoint"),
-        ("unpause", "Lift the pause on a task"),
-        ("authorize-commit", "Authorize one scoped local commit for a task"),
-    ):
-        task = _action(actions, action, f"task.{action}", help_text)
-        task.add_argument("id", metavar="task")
-        match action:
-            case "assign":
-                task.add_argument("seat")
-            case "prioritize":
-                task.add_argument("priority", type=int)
-            case "stall":
-                task.add_argument("reason")
-            case "submit":
-                task.add_argument("--evidence", required=True)
-            case "reject" | "close-failed" | "obe" | "pause":
-                task.add_argument("--reason", required=True)
+    create.add_argument("--objective", help="Related approved objective ID")
+    show = _action(actions, "show", "task.show", "Show a task note and edit history")
+    show.add_argument("id", metavar="TASK")
+    update = _action(actions, "update", "task.update", "Edit a task note without starting or stopping work")
+    update.add_argument("id", metavar="TASK")
+    update.add_argument("--title")
+    for option in ("status", "reason", "pause-reason", "evidence"):
+        update.add_argument(f"--{option}")
+    for action in (create, update):
+        for option in ("description", "criteria", "owner", "next-step"):
+            action.add_argument(f"--{option}")
+        action.add_argument("--priority", type=int)
 
 
 def _resource_actions(commands) -> None:
@@ -117,20 +94,18 @@ def _resource_actions(commands) -> None:
 
     rotate = _action(context, "rotate", "context.rotate", "Request rotation at a safe boundary")
     rotate.add_argument("seat")
-    rotate.add_argument("--checkpoint", action="store_true", help="Confirm a safe checkpoint for a stalled task")
+    rotate.add_argument("--checkpoint", action="store_true", help=argparse.SUPPRESS)
 
     budget = commands.add_parser("budget", help="Inspect and control account pacing").add_subparsers(required=True)
     _action(budget, "status", "budget.status", "Show allowance and admission status")
-    _action(budget, "pause", "budget.pause", "Pause discretionary work")
-    resume = _action(budget, "resume", "budget.resume", "Resume discretionary work")
+    _action(budget, "pause", "budget.pause", "Pause new turns")
+    resume = _action(budget, "resume", "budget.resume", "Resume new turns")
     resume.add_argument("--override", action="store_true", help="Override pacing subject to provider limits")
     target = _action(budget, "target", "budget.target", "Set remaining allowance at reset")
     target.add_argument("percent", type=float)
 
     watchdog = commands.add_parser("watchdog", help="Inspect and control reminders").add_subparsers(required=True)
     _action(watchdog, "status", "watchdog.status", "Show watchdog status")
-    _action(watchdog, "enable", "watchdog.enable", "Enable the watchdog")
-    _action(watchdog, "disable", "watchdog.disable", "Disable the watchdog")
     interval = _action(watchdog, "interval", "watchdog.interval", "Set the check interval")
     interval.add_argument("minutes", type=float)
 
@@ -169,6 +144,10 @@ def _parser() -> argparse.ArgumentParser:
 
     _seat_actions(commands)
     _task_actions(commands)
+    git = commands.add_parser("git", help="Operator grants for deployment Git operations").add_subparsers(required=True)
+    authorize = _action(git, "authorize", "git.authorize", "Allow one path-scoped commit by a seat")
+    authorize.add_argument("seat")
+    authorize.add_argument("paths", metavar="PATH", nargs="+")
     _resource_actions(commands)
 
     objectives = commands.add_parser("objective", help="Record human authorization").add_subparsers(required=True)

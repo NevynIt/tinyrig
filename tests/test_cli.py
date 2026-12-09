@@ -45,8 +45,8 @@ def test_cli_validates_offline_and_maps_structured_options(tmp_path, monkeypatch
             "criteria": "Formats a label",
             "objective": "O001",
             "priority": 2,
-            "dependencies": ["T001", "T002"],
-            "write_scope": ["modules/formatter"],
+            "owner": "formatter",
+            "next_step": "Read the examples",
         }
         return {"id": "T003"}
 
@@ -55,7 +55,7 @@ def test_cli_validates_offline_and_maps_structured_options(tmp_path, monkeypatch
         "--state-dir", str(tmp_path), "task", "create",
         "--title", "Label", "--description", "Implement the label formatter",
         "--criteria", "Formats a label", "--objective", "O001", "--priority", "2",
-        "--depends-on", "T001", "--depends-on", "T002", "--write-scope", "modules/formatter",
+        "--owner", "formatter", "--next-step", "Read the examples",
     ]) == 0
     assert json.loads(capsys.readouterr().out) == {"id": "T003"}
 

@@ -10,6 +10,7 @@ import pytest
 
 from tinyrig.config import load
 from tinyrig.engine import Engine
+from tinyrig.deployment import Deployment
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,84 +146,67 @@ def test_inbox_objective_to_verified_results(demo):
                               body=f"Approved objective {objective}. Coordinate both modules.")
             await native.complete("strategist", "Work is approved and has been relayed.")
 
-            normalizing = await native.call("project_manager", "task.create", objective=objective,
-                                           title="Casefold label text", description="Casefold normalized text",
-                                           criteria="Mixed case becomes lowercase", write_scope=[NORMALIZER])
+            normalizing = await native.call(
+                "project_manager", "task.create", objective=objective, owner="normalizer",
+                title="Casefold label text", criteria="Mixed case becomes lowercase",
+            )
             normalizer_id = normalizing["id"]
-            formatting = await native.call("project_manager", "task.create", objective=objective,
-                                           title="Change label delimiters", description="Use parentheses",
-                                           criteria="Output is wrapped in parentheses", dependencies=[normalizer_id],
-                                           write_scope=[FORMATTER])
+            formatting = await native.call(
+                "project_manager", "task.create", objective=objective, owner="formatter",
+                title="Change label delimiters", criteria="Output is wrapped in parentheses",
+            )
             formatter_id = formatting["id"]
-            with pytest.raises(ValueError, match="dependencies"):
-                await native.call("project_manager", "task.assign", id=formatter_id, seat="formatter")
-            await native.call("project_manager", "task.assign", id=normalizer_id, seat="normalizer")
             summary = await engine.dispatch("inbox.task_summary", {})
             assert {task["id"] for task in summary["tasks"]} == {normalizer_id, formatter_id}
-            assert summary["queues"] == [
-                {"seat": "normalizer", "count": 1, "reason": "Ready for delivery", "task_ids": [normalizer_id]}
-            ]
+            assert summary["queues"] == []
+            for seat, task_id in (("normalizer", normalizer_id), ("formatter", formatter_id)):
+                await native.call("project_manager", "message.send", recipient=seat, task_id=task_id,
+                                  body="Make the approved change in your module and report evidence.")
             progress, = await engine.dispatch("inbox.objectives", {})
             assert progress["counts"]["queued"] == 2
             await native.complete("project_manager")
-            assert f"Related task: {normalizer_id}" in native.active["normalizer"].text
+            assert set(native.active) == {"normalizer", "formatter"}
+            assert f"Related task note: {normalizer_id}" in native.active["normalizer"].text
             assert "Current TinyRig budget" not in native.active["normalizer"].text
             assert (await engine.dispatch("seat.status", {"seat": "normalizer"}))["active_task"] == normalizer_id
             with pytest.raises(ValueError, match="Skill is not selected"):
                 await native.call("normalizer", "skill.read", name="tinyrig_operator_guide")
 
             normalized = "def normalize(text: str) -> str:\n    return text.strip().casefold()\n"
-            with pytest.raises(ValueError, match="started task"):
-                await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
             with pytest.raises(ValueError, match="outside this seat"):
                 await native.call("normalizer", "file.read", path=FORMATTER)
             turn = native.active["normalizer"]
             with pytest.raises(ValueError, match="calling seat and turn"):
-                await engine.tool(turn.thread, "tinyrig_task_start", {"id": normalizer_id}, "other-turn")
-            await native.call("normalizer", "task.start", id=normalizer_id)
+                await engine.tool(turn.thread, "tinyrig_task_update", {"id": normalizer_id}, "other-turn")
             with pytest.raises(ValueError, match="outside this seat"):
                 await native.call("normalizer", "file.write", path=FORMATTER, content=normalized)
-            await native.call("normalizer", "task.stall", id=normalizer_id, reason="Need blank-input decision")
-            activity = await engine.dispatch("inbox.activity", {})
-            assert activity["open_tasks"] == 2 and activity["stalled_tasks"] == 1
-            with pytest.raises(ValueError, match="started task"):
-                await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
-            await native.complete("normalizer")
-
-            stalled = await native.call("project_manager", "task.show", id=normalizer_id)
-            assert stalled["status"] == "stalled"
-            await native.call("project_manager", "message.send", recipient="normalizer",
-                              task_id=normalizer_id, body="Keep empty normalized text empty.")
-            await native.complete("project_manager")
-            assert not native.active["normalizer"].writable
-            await native.call("normalizer", "task.resume", id=normalizer_id)
             await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
             assert label(project, "  MiXeD  ") == "[mixed]"
-            await native.call("normalizer", "task.submit", id=normalizer_id,
+            await native.call("normalizer", "task.update", id=normalizer_id, status="submitted",
                               evidence="The label command returned [mixed] for mixed case input.")
+            await native.call("normalizer", "message.send", recipient="project_manager", task_id=normalizer_id,
+                              body="The normalizer casefolds mixed case.")
             await native.complete("normalizer")
 
-            submission = await native.call("project_manager", "task.show", id=normalizer_id)
-            assert submission["status"] == "submitted"
-            assert "[mixed]" in submission["evidence"]
-            await native.call("project_manager", "task.accept", id=normalizer_id)
-            await native.call("project_manager", "task.assign", id=formatter_id, seat="formatter")
-            await native.complete("project_manager")
-
-            await native.call("formatter", "task.start", id=formatter_id)
             await native.call("formatter", "file.write", path=FORMATTER,
                               content='def format_label(text: str) -> str:\n    return f"({text})"\n')
             assert label(project, "  MiXeD  ") == "(mixed)"
             assert label(project, "  ") == "()"
-            await native.call("formatter", "task.submit", id=formatter_id,
+            await native.call("formatter", "task.update", id=formatter_id, status="submitted",
                               evidence="The command produced (mixed) and () for mixed case and blank input.")
+            await native.call("formatter", "message.send", recipient="project_manager", task_id=formatter_id,
+                              body="Parentheses were verified with mixed case and blank inputs.")
             await native.complete("formatter")
-            accepted = await native.call("project_manager", "task.accept", id=formatter_id)
+            submission = await native.call("project_manager", "task.show", id=normalizer_id)
+            assert submission["status"] == "submitted" and "[mixed]" in submission["evidence"]
+            await native.call("project_manager", "task.update", id=normalizer_id, status="completed")
+            await native.complete("project_manager")
+            accepted = await native.call("project_manager", "task.update", id=formatter_id, status="completed")
             assert accepted["status"] == "completed"
             progress, = await engine.dispatch("inbox.objectives", {})
             assert progress["counts"] == {"queued": 0, "started": 0, "stalled": 0, "submitted": 0, "completed": 2}
             await native.call("project_manager", "message.send", recipient="strategist",
-                              body="Both tasks accepted. Outputs (mixed) and () were verified.")
+                              body="Both notes completed. Outputs (mixed) and () were verified.")
             await native.complete("project_manager")
 
             report = "Both label changes passed verification. The command renders `(mixed)` for mixed case input."
@@ -325,7 +309,7 @@ def test_retry_resumes_an_errored_seats_exact_native_thread(demo):
     asyncio.run(verify())
 
 
-def test_scoped_local_commit_requires_operator_grant_and_started_assignment(demo):
+def test_scoped_local_commit_requires_operator_grant_without_task(demo):
     project, database = demo
     repository = project.repository
     tracked = "integration/label.py"
@@ -344,37 +328,28 @@ def test_scoped_local_commit_requires_operator_grant_and_started_assignment(demo
     (repository / "integration/.codex/config.toml").write_text("Protected metadata")
 
     async def verify():
-        engine = Engine(project, database, now=lambda: 1000)
+        engine = Engine(project, database, now=lambda: 1000, extensions=Deployment(project, database.parent))
         native = FakeCodex(engine)
         await engine.open(native)
         try:
-            objective = await engine.dispatch("objective.create", {"body": "Update and verify the CLI wiring."})
-            task = await engine.dispatch("task.create", {
-                "objective": objective["id"], "title": "Assemble the CLI", "description": "Update label wiring",
-                "criteria": "Existing integration checks pass", "write_scope": [tracked],
-            })
-            task_id = task["id"]
-            await engine.dispatch("task.assign", {"id": task_id, "seat": "integrator"})
+            await engine.dispatch("message.send", {"recipient": "integrator", "body": "Verify wiring."})
             await engine.step()
             assert "tinyrig_git_commit" in native.started["integrator"]
             assert "tinyrig_git_status" in native.started["integrator"]
-            with pytest.raises(ValueError, match="started task"):
-                await native.call("integrator", "git.commit", id=task_id, message="Record wiring")
-            await native.call("integrator", "task.start", id=task_id)
             source = (repository / tracked).read_text()
             await native.call("integrator", "file.write", path=tracked, content=source + "\n# Scoped assembly change.\n")
             status = await native.call("integrator", "git.status")
             assert status == {"branch": "main", "head": git("rev-parse", "HEAD"),
                               "changes": [{"path": tracked, "status": ".M"}], "truncated": False}
             with pytest.raises(ValueError, match="operator authorization"):
-                await native.call("integrator", "git.commit", id=task_id, message="Record wiring")
-            grant = await engine.dispatch("task.authorize-commit", {"id": task_id})
+                await native.call("integrator", "git.commit", message="Record wiring")
+            grant = await engine.dispatch("git.authorize", {"seat": "integrator", "paths": [tracked]})
             assert grant["scope"] == [tracked] and grant["target"]["head"] == git("rev-parse", "HEAD")
-            result = await native.call("integrator", "git.commit", id=task_id, message="Record verified wiring")
+            result = await native.call("integrator", "git.commit", message="Record verified wiring")
             assert result["paths"] == [tracked] and result["head"] == git("rev-parse", "HEAD")
-            assert f"TinyRig-Task: {task_id}" in git("log", "-1", "--format=%B")
+            assert git("log", "-1", "--format=%B") == "Record verified wiring"
             with pytest.raises(ValueError, match="operator authorization"):
-                await native.call("integrator", "git.commit", id=task_id, message="Repeat denied")
+                await native.call("integrator", "git.commit", message="Repeat denied")
         finally:
             await engine.close()
 

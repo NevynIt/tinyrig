@@ -33,9 +33,9 @@ For a peer who needs an answer, use the message tool to send it to their seat.
 The team owns approved work and its handoffs. Use the available tools and
 shared folders to pass work directly between seats. Keep your share tidy and
 send peers the path and result they need to act. Shared folders follow seat
-ownership, so task write scopes cover repository edits only.
-Use the current recorded task state when instructions cross. At a task pause,
-stop at a safe checkpoint, keep any evidence, and wait for the pause to be lifted.
+ownership. Task notes record what the team agreed and observed. Rely on direct
+messages to coordinate assignments, handoffs, and pauses. Respect the seat's
+filesystem permissions and current operator directions.
 The human receives the Strategist's final reply to a message from Inbox. Use the
 message tool for proactive reports to the human."""
 OPERATOR_GUIDE = "tinyrig_operator_guide"
@@ -64,7 +64,8 @@ pending assignments. Read tinyrig_operator_guide with the skill tool when asked
 how to use TinyRig from Inbox or the command line."""
 MANAGER_PROTOCOL = """Keep ownership of the next action when work stalls. Give
 a prerequisite the team can resolve a seat, and advance work that can proceed.
-Own assignment and review. Execution tasks belong to the seats doing the work.
+Coordinate outcomes and review. Record ownership in task notes and message
+the seats doing the work directly.
 Use the approved objective list to return to the next unfinished slice after
 a blocker or follow-up. Close tasks overtaken by events with a short reason.
 Check the declared seats and their capabilities when a blocker crosses an
@@ -119,7 +120,6 @@ class SeatSpec:
 
 @dataclass(frozen=True)
 class WatchdogPolicy:
-    enabled: bool = True
     interval_minutes: float = 30
 
 
@@ -146,7 +146,6 @@ class Project:
     manager_seat: str
     watchdog: WatchdogPolicy
     budget: BudgetPolicy
-    max_active_per_seat: int
 
     def inspect_prompts(self, name: str | None) -> list[dict[str, Any]]:
         if name is None:
@@ -379,7 +378,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
                        " Shared seat folders are under $TINYRIG_SHARED."
                        " The shell starts in your seat workspace."),) if "build" in capabilities else ()),
         *((PromptLayer("tinyrig.environment_packages",
-                       "For system packages, use the factory package tools on a started assignment. "
+                       "For system packages, use the factory package tools. "
                        "Keep the managed list complete. TinyRig builds it and notifies you after a safe restart. "
                        "Verify the result before reporting it ready."),) if "environment_setup" in capabilities else ()),
         PromptLayer("tinyrig.routing_protocol", routing),
@@ -493,7 +492,8 @@ def load(factory_path: Path, project_path: Path) -> Project:
     if sum("environment_setup" in seat.capabilities for seat in seats.values()) > 1:
         raise ValueError("Only one Environment seat can own the shared toolchain directory")
 
-    watchdog = policy(factory, definition, "watchdog", WatchdogPolicy())
+    # Older factory manifests can still carry the retired enable switch.
+    watchdog = policy(factory, definition, "watchdog", WatchdogPolicy(), legacy=("enabled",))
     # Accept legacy occupancy settings so existing project files can still load.
     legacy_context = {"warning_threshold", "rotation_threshold", "checkpoint_threshold"}
     table(factory.get("context", {}), "factory context", legacy_context)
@@ -501,19 +501,12 @@ def load(factory_path: Path, project_path: Path) -> Project:
     budget = policy(factory, definition, "budget", BudgetPolicy(), legacy=("minimum_remaining",))
     if budget["pacing"] != "linear" or budget["auto_redeem_reset"] is not False:
         raise ValueError("only linear budget pacing and manual account resets are supported")
-    tasks = {"max_active_per_seat": 1, "require_acceptance": True}
-    tasks |= table(factory.get("tasks", {}), "factory tasks", set(tasks))
-    tasks |= table(definition.get("tasks", {}), "project tasks", set(tasks))
-    if tasks["require_acceptance"] is not True:
-        raise ValueError("submitted tasks always require Project Manager acceptance")
     return Project(
         name, repository, factory_name, version, factory_path, project_path,
         seats, inbox, manager,
-        WatchdogPolicy(boolean(watchdog["enabled"], "watchdog.enabled"),
-                       number(watchdog["interval_minutes"], "watchdog.interval_minutes", 0.01, 1440)),
+        WatchdogPolicy(number(watchdog["interval_minutes"], "watchdog.interval_minutes", 0.01, 1440)),
         BudgetPolicy(enabled=boolean(budget["enabled"], "budget.enabled"),
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
                      tolerance=number(budget["tolerance"], "budget.tolerance", 0, 25),
                      max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16)),
-        integer(tasks["max_active_per_seat"], "tasks.max_active_per_seat", 1, 8),
     )

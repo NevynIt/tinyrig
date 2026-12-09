@@ -130,7 +130,7 @@ def _render_task_summary(tasks: list[dict], queues: list[dict], issues: list[dic
             reason = task.get("pause_reason") if task["activity"] == "paused" else task.get("reason")
             if reason:
                 parts.append(f'<span class="task-reason">{escape(reason)}</span>')
-            description = shorten(task["description"], width=180, placeholder="…")
+            description = shorten(task.get("next_step") or task["description"], width=180, placeholder="…")
             parts.append(f'<span class="task-description">{escape(description)}</span></li>')
         parts.append("</ul>")
     if queues:
@@ -162,7 +162,7 @@ def _render_objectives(objectives: list[dict]) -> str:
     if not objectives:
         parts.append("<p>No approved objectives.</p>")
     stages = {"queued": "queued", "started": "in progress", "stalled": "stalled",
-              "submitted": "in review", "completed": "done", "obsolete": "OBE"}
+              "submitted": "in review", "completed": "done", "failed": "failed", "obsolete": "OBE"}
     for objective in objectives:
         timestamp = datetime.fromtimestamp(objective["created_at"], UTC)
         counts = objective["counts"]

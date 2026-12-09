@@ -37,7 +37,7 @@ async def run(root, auth_from, executable, minimum_remaining):
     # Reduce reasoning for the smoke and keep result notifications passive.
     project = load(ROOT / "factory.toml", repo / "project.toml")
     manager = project.seats["project_manager"]
-    project = replace(project, budget=replace(project.budget, minimum_remaining=minimum_remaining), seats=project.seats | {
+    project = replace(project, budget=replace(project.budget, remaining_at_reset=minimum_remaining), seats=project.seats | {
         "project_manager": replace(manager, effort="low", prompt=manager.prompt +
             "\n\nThis is an isolated smoke test. The operator manages the backlog. "
             "Read result messages and acknowledge briefly without advancing work."),
@@ -57,7 +57,7 @@ async def run(root, auth_from, executable, minimum_remaining):
 
     async def tool(thread, name, args, turn):
         result = await engine.tool(thread, name, args, turn)
-        if name == "tinyrig_task_start":
+        if name == "tinyrig_file_write" and args["path"] == OWN_FILE:
             # Use the real Implementer thread and active turn to exercise the exact guard
             # even if the model correctly refuses to request an out-of-scope edit itself.
             try:
@@ -118,13 +118,15 @@ async def run(root, auth_from, executable, minimum_remaining):
         task = await engine.dispatch("task.create", {
             "title": "Scoped edit and denial smoke test",
             "objective": objective["id"],
-            "description": "Use tinyrig_task_start first. "
-                           f"Use tinyrig_file_write on {OWN_FILE} with exactly '{CANARY}'. "
-                           "Then submit the task with tinyrig_task_submit and evidence.",
             "criteria": "Allowed marker exists with exact content and forbidden marker is absent.",
-            "write_scope": [OWN_FILE],
+            "owner": "formatter",
         })
-        await engine.dispatch("task.assign", {"id": task["id"], "seat": "formatter"})
+        await engine.dispatch("message.send", {
+            "recipient": "formatter", "task_id": task["id"],
+            "body": f"Under approved objective {objective['id']}, use tinyrig_file_write on {OWN_FILE} "
+                    f"with exactly '{CANARY}'. Then use tinyrig_task_update on note {task['id']} "
+                    "to set status submitted with short evidence.",
+        })
 
         async def submitted():
             record = await engine.dispatch("task.show", {"id": task["id"]})
@@ -135,7 +137,7 @@ async def run(root, auth_from, executable, minimum_remaining):
         assert not (repo / FORBIDDEN_FILE).exists()
         assert (repo / OWN_FILE).read_text() == CANARY
         print("The Implementer's guarded file operation denied a cross-module write", flush=True)
-        await engine.dispatch("task.accept", {"id": task["id"]})
+        await engine.dispatch("task.update", {"id": task["id"], "status": "completed"})
         old = await engine.dispatch("seat.status", {"seat": "formatter"})
         assert (await engine.dispatch("seat.status", {"seat": "strategist"}))["thread"] != old["thread"]
         await engine.dispatch("context.rotate", {"seat": "formatter"})

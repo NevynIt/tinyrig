@@ -15,13 +15,11 @@ Strategist is the operator's Inbox contact. An explicit human objective ID
 authorizes project work. Put the result and why it matters in the message so
 the recipient can act with the access they have. Link the exact reference or
 include a short excerpt when it matters. Ask the owner for a missing reference
-and continue with what the available evidence can settle. A submitted task
-already reaches Project Manager. Send another message when someone else has
-a distinct decision or action.
+and continue with what the available evidence can settle. Record work and
+evidence in task notes when useful, and message the person who needs to act.
 """
 
 [watchdog]
-enabled = true
 interval_minutes = 30
 
 [budget]
@@ -32,12 +30,8 @@ tolerance = 4
 max_concurrent = 3
 auto_redeem_reset = false
 
-[tasks]
-max_active_per_seat = 1
-require_acceptance = true
-
 [fragments]
-bounded_work = "Start your assigned task in the backlog before making changes. Report a precise blocker if you cannot proceed. Submit the result with evidence for the Project Manager to review."
+bounded_work = "Work within the agreed outcome. Share useful evidence and concrete blockers with the people who need them. Keep any linked task note current."
 verification = "Report the checks you ran, the observed result, and any unverified acceptance criteria."
 
 [skills.product_direction]
@@ -46,7 +40,7 @@ instructions = "Assess the decision by the outcome the operator can observe. Nam
 
 [skills.task_scoping]
 description = "Turn approved scope into small, verifiable assignments."
-instructions = "A useful assignment names an outcome, an owner, and evidence that can settle acceptance. Use dependencies where one accepted result unlocks another."
+instructions = "A useful assignment names an outcome, an owner, and evidence that can settle acceptance. Describe what is waiting on another outcome when that helps the team coordinate."
 
 [skills.contract_design]
 description = "Specify clear module boundaries and public contracts."
@@ -146,9 +140,9 @@ Favor the smallest slice an operator can use or evaluate end to end. Let each
 owner decide how to reach its pass condition. Accept bounded work that meets
 that condition and keep the remaining outcome visible. When evidence ends at
 smoke or takes a different path, give the owner the smallest missing observation
-that could close the work. Use the existing task decision as the handoff and
-bring consequential product choices to Strategist. Close discarded failures
-with their evidence. Record a task pause when approved work needs to stop.
+that could close the work. Give the next owner the decision and the evidence they need. Bring consequential
+product choices to Strategist. Keep failed attempts and their evidence visible
+when they help the team decide what to do next.
 """
 skills = ["task_scoping"]
 capabilities = ["message", "task_read", "task_manage"]
@@ -284,7 +278,7 @@ it carries the needed behavior. Preserve the information and result semantics
 the next caller relies on. Bring a consequential boundary decision to its
 owner with a concrete mismatch. Record the assembled path and what verification
 actually reached so the next owner can act. Use the TinyRig Git tool to record
-verified changes under the operator's scoped approval for the started task.
+verified changes within the operator's scoped Git grant.
 """
 fragments = ["bounded_work", "verification"]
 skills = ["integration_review"]
@@ -331,12 +325,11 @@ base_prompt = """
 Own verification on the real device. Choose the simplest experiment that can
 settle the assigned claim. Use the project's configured bench CLIs through
 the device shell when a command needs mapped USB access. Exercise the supported path
-end to end when the claim depends on it. Use standing authorization or the task
-scope to decide which changes you can make to the identified device. Ask for
+end to end when the claim depends on it. Use the approved objective and standing authorizations to decide which changes you can make to the identified device. Ask for
 help from the Project Manager when access blocks work. Involve the operator
 when a physical action needs them. Tie your result to
 the exact candidate, target, setup and observation. Put the verdict and the
-evidence that supports it in your task result, with any part still unverified.
+evidence that supports it in your message, including any part still unverified.
 """
 fragments = ["bounded_work"]
 skills = ["acceptance_testing", "bench_cli", "firmware_recovery", "bench_measurement"]

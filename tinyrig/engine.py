@@ -5,18 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import sqlite3
 import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import bench, bench_shell, files, gitops, governor, operations, sessions, standing, usb, usb_trace
+from . import files, governor, operations, sessions, standing
 from .codex import CodexError
-from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
 from .store import Store
-from .tasks import ACTIVE, TaskBoard
+from .tasks import TaskBoard
 
 LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
@@ -30,24 +28,20 @@ def provider_blocked(error: str | None) -> bool:
 
 
 class Engine:
-    def __init__(self, project: Project, database: Path, now=time.time):
+    def __init__(self, project: Project, database: Path, now=time.time, *, extensions=None):
         self.project = project
         self.now = now
         self.state = database.parent
-        self.bench = (
-            bench.load(self.state, project.repository)
-            if any("bench" in seat.capabilities for seat in project.seats.values()) else bench.Registry({}, {})
-        )
-        self.bench_running = False
-        self.package_drain_until = 0.0
+        self.extensions = extensions
+        self.drain_until = 0.0
         self.store = Store(database, list(project.seats), now, str(project.repository))
         self.db = self.store.db
-        self.tasks = TaskBoard(
-            self.db, seats=project.seats, manager=project.manager_seat,
-            repository=project.repository, now=now, enqueue=self.store.enqueue,
-            max_active=project.max_active_per_seat,
-        )
-        self.retire_coordination_assignments()
+        self.tasks = TaskBoard(self.db, seats=project.seats, manager=project.manager_seat, now=now)
+        with self.db:
+            self.db.execute("""
+                UPDATE messages SET state='obsolete', error='Maintenance destination retired'
+                WHERE recipient=? AND state='queued'
+            """, (MAINTENANCE,))
         self.runtime = None
         self.connected = False
         self.lock = asyncio.Lock()
@@ -60,29 +54,6 @@ class Engine:
         self.explicit_replies: set[tuple[str, str]] = set()
         self.standing_seen: dict[str, str] = {}
         self.wdog_due = self.now() + self.watchdog()["interval_minutes"] * 60
-
-    def retire_coordination_assignments(self):
-        manager = self.project.manager_seat
-        with self.db:
-            self.db.execute("""
-                UPDATE messages SET state='obsolete', error='Maintenance destination retired'
-                WHERE recipient=? AND state='queued'
-            """, (MAINTENANCE,))
-            rows = self.db.execute(
-                "SELECT * FROM tasks WHERE owner=? AND status IN (?, ?, ?, ?)", (manager, *ACTIVE, "submitted"),
-            ).fetchall()
-            for row in rows:
-                task = self.tasks.change(
-                    row, "tinyrig", "release-coordination-assignment", owner=None, status="backlog",
-                    pause_reason=row["pause_reason"] or "Project Manager assignments have been retired. Choose an execution seat.",
-                    event_details={"previous_owner": manager, "previous_status": row["status"]},
-                )
-                self.db.execute("""
-                    UPDATE messages SET state='cancelled', error='Project Manager assignment retired'
-                    WHERE task_id=? AND kind='assignment'
-                      AND state IN ('queued', 'dispatching', 'delivered', 'uncertain', 'failed')
-                """, (task["id"],))
-                self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{task['id']}",))
 
     def isolate_blocked_session(self, row, message):
         name, thread = row["name"], row["thread"]
@@ -155,8 +126,6 @@ class Engine:
             if row["seat"] in self.project.seats and self.store.seat(row["seat"])["thread"] != row["thread"]:
                 await self.archive(row["thread"])
         await self.refresh_limits()
-        if self.store.seat(self.project.manager_seat)["state"] == "error":
-            self.wdog_due = self.now()
         self.wake.set()
 
     async def close(self) -> None:
@@ -181,6 +150,7 @@ class Engine:
             while not self.events.empty():
                 method, payload = self.events.get_nowait()
                 await self.handle_event(method, payload)
+            self.check_watchdog()
             if not self.connected:
                 if self.now() >= self.next_connect:
                     try:
@@ -200,7 +170,6 @@ class Engine:
             self.check_active_threads()
             if self.now() >= self.next_limits:
                 await self.refresh_limits()
-            self.check_watchdog()
             await self.deliver()
 
     async def refresh_limits(self) -> None:
@@ -230,6 +199,8 @@ class Engine:
             override=self.store.setting("budget_override", False),
             speed=self.store.setting("budget_speed"),
         )
+        if status["telemetry"] == "unknown" and not status["admission_stopped"] and not status["discretionary"]:
+            status["ready_at"] = self.next_limits or None
         error = self.store.setting("allowance_error")
         if error:
             status["telemetry_error"] = error
@@ -237,86 +208,32 @@ class Engine:
 
     def watchdog(self):
         return {
-            "enabled": self.store.setting("watchdog_enabled", self.project.watchdog.enabled),
+            "enabled": True,
             "interval_minutes": self.store.setting("watchdog_interval", self.project.watchdog.interval_minutes),
             "last_checked": self.store.setting("watchdog_checked"),
             "last_reminder": self.store.setting("watchdog_reminded"),
         }
 
     def check_watchdog(self) -> None:
-        settings = self.watchdog()
         now = self.now()
-        if not settings["enabled"] or now < self.wdog_due:
+        if now < self.wdog_due:
             return
-        self.wdog_due = now + settings["interval_minutes"] * 60
-        seats = {name: self.seat_status(name) for name in self.project.seats}
-        tasks = self.tasks.outstanding()
-        assignments, attention = [], []
-        for task in tasks:
-            owner = seats.get(task["owner"], {})
-            waiting = self.watchdog_wait(task, owner)
-            brief = {key: task[key] for key in (
-                "id", "title", "status", "owner", "reason", "paused", "pause_reason", "dependencies",
-            )}
-            brief.update(waiting_for=waiting, seat_state=owner.get("state"),
-                         seconds_since_update=max(0, int(now - task["updated_at"])))
-            assignments.append(brief)
-            if waiting not in {"paused", "working"}:
-                attention.append(task["id"])
+        self.wdog_due = now + self.watchdog()["interval_minutes"] * 60
         manager = self.project.manager_seat
-        unavailable = seats[manager]["stopped"] or seats[manager]["state"] in {"error", "offline", "recovering"}
-        recipient = self.project.inbox_seat if unavailable else manager
-        if unavailable:
-            assignments = [
-                {key: task[key] for key in ("id", "status", "owner", "paused", "waiting_for")}
-                for task in assignments
-            ]
-            prompt = ("Watchdog. The Project Manager is unavailable. Use this task metadata to tell the operator "
-                      "what is waiting and which independent work can continue. Respect task holds.")
-        else:
-            prompt = ("Watchdog. Check the current standing authorizations before surfacing a decision. "
-                      "Use the waiting reasons to advance independent work or identify the next decision. Respect task holds.")
         with self.db:
             self.store.save_setting("watchdog_checked", now)
-            pending = self.db.execute(
-                """SELECT 1 FROM messages WHERE recipient=? AND kind='watchdog'
-                   AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1""", (recipient,),
-            ).fetchone()
-            if attention and not pending:
-                self.store.enqueue("tinyrig", recipient, prompt + "\n"
-                    + json.dumps({
-                        "needs_attention": attention[:40], "assignments": assignments[:40],
-                        "working": [name for name, seat in seats.items() if seat["state"] == "working"],
-                        "assignment_limit": self.project.max_active_per_seat,
-                        "assignments_by_seat": {
-                            name: [task["id"] for task in tasks if task["owner"] == name and task["status"] in ACTIVE]
-                            for name, seat in self.project.seats.items() if "task_report" in seat.capabilities
-                        },
-                        "seat_errors": [
-                            {"seat": seat["name"], "state": seat["state"]}
-                            for seat in seats.values() if seat["state"] in {"error", "offline", "recovering"}
-                        ],
-                        "budget": self.budget()["reason"],
-                    }), kind="watchdog")
+            pending = self.db.execute("""
+                SELECT 1 FROM messages WHERE recipient=? AND kind='watchdog'
+                AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1
+            """, (manager,)).fetchone()
+            if not pending:
+                self.store.enqueue(
+                    "tinyrig", manager,
+                    "Watchdog. Review standing authorizations and check whether the approved work "
+                    "needs your attention. Use your judgment about what to do next.",
+                    kind="watchdog",
+                )
                 self.store.save_setting("watchdog_reminded", now)
-
-    @staticmethod
-    def watchdog_wait(task, owner):
-        if task["paused"]:
-            return "paused"
-        if not task["ready"]:
-            return "dependencies"
-        if task["status"] == "submitted":
-            return "review"
-        if task["status"] == "stalled":
-            return "reported blocker"
-        if not task["owner"]:
-            return "assignment"
-        if owner.get("state") in {"budget-paused", "error", "offline"}:
-            return owner["state"]
-        if owner.get("active_task") == task["id"]:
-            return "working"
-        return "owner turn"
 
     def seat_status(self, name):
         row = dict(self.seat(name))
@@ -489,23 +406,6 @@ class Engine:
             self.db.execute("UPDATE seats SET stopped=1, state='offline' WHERE name=?", (name,))
         return self.seat_status(name)
 
-    def allowed_delivery(self, message, name, budget):
-        if budget["admission_stopped"]:
-            return False
-        if message["kind"] == "assignment":
-            return budget["discretionary"]
-        if message["sender"] in {ADMIN, MAINTENANCE} or message["kind"] in {
-            "authorization", "result", "watchdog", "task-control",
-        }:
-            return True
-        if any(
-            task["status"] in {"started", "stalled"} for task in self.tasks.active(name)
-        ):
-            return True
-        if name == self.project.manager_seat and message["sender"] == self.project.inbox_seat:
-            return True
-        return budget["discretionary"]
-
     def occupied_turn_slots(self) -> int:
         return self.db.execute("""
             SELECT (SELECT COUNT(*) FROM seats WHERE active_turn IS NOT NULL)
@@ -515,71 +415,70 @@ class Engine:
     def delivery_wait(self, message, seat, budget, busy):
         if message["state"] == "held":
             return message["error"] or "Delivery held"
-        if self.held_assignment(message):
-            return "Task is paused"
         if seat["stopped"]:
             return "Seat stopped by operator"
-        if seat["state"] == "error":
-            return "Seat in error"
+        if seat["state"] == "error" and not self.sessions.ready(seat["thread"]):
+            return seat["error"] or "Checking Codex session"
         if seat["state"] == "recovering":
             return seat["error"] or "Checking Codex session"
         if self.sessions.checking(seat["thread"]):
             return "Checking Codex session"
         if not self.connected:
             return "Codex disconnected"
-        if self.now() < self.package_drain_until:
+        if self.now() < self.drain_until:
             return "Waiting for factory restart"
         phase = seat["rotation"]
-        if phase in {"handover", "starting-successor", "successor"} or (
-            phase == "pending" and self.safe_to_rotate(seat["name"], self.store.rotation(seat["name"]))
-        ):
+        if phase in {"pending", "handover", "starting-successor", "successor"}:
+            if not budget["discretionary"] and not seat["active_turn"] and phase in {"pending", "starting-successor"}:
+                return "Budget · " + budget["reason"]
             return "Seat handover in progress"
         if seat["active_turn"]:
             return "Seat is handling another turn"
-        if not self.allowed_delivery(message, seat["name"], budget):
+        if not budget["discretionary"]:
             return "Budget · " + budget["reason"]
         if busy >= budget["max_concurrent"]:
             return "All turn slots are in use"
         return "Ready for delivery"
 
     async def deliver(self) -> None:
-        if self.now() < self.package_drain_until:
+        if self.now() < self.drain_until:
             return
         budget = self.budget()
         busy = self.occupied_turn_slots()
-        manager = self.project.manager_seat
-        for name in (manager, *(seat for seat in self.project.seats if seat != manager)):
-            if busy >= budget["max_concurrent"]:
-                break
+        heads = self.db.execute("""
+            SELECT recipient, MIN(id) AS first_id FROM messages
+            WHERE state='queued' GROUP BY recipient
+        """).fetchall()
+        queue_order = {row["recipient"]: row["first_id"] for row in heads}
+        names = sorted(self.project.seats, key=lambda seat: queue_order.get(seat, float("inf")))
+        for name in names:
             row = self.store.seat(name)
             if row["stopped"] or row["active_turn"]:
                 continue
             rotation = self.store.rotation(name)
-            if rotation and rotation["phase"] in {"handover", "starting-successor", "successor"}:
-                if rotation["phase"] == "starting-successor" and not budget["admission_stopped"]:
-                    busy += await self.start_successor(name, rotation)
+            waiting_rotation = rotation and rotation["phase"] in {"pending", "starting-successor"}
+            if not budget["discretionary"]:
+                if (name in queue_order or waiting_rotation) and row["state"] not in {"error", "recovering"}:
+                    self.set_state(name, "budget-paused", budget["reason"])
                 continue
-            if rotation and rotation["phase"] == "pending" and self.safe_to_rotate(name, rotation):
-                if not budget["admission_stopped"] and await self.prepare_seat(row):
+            if row["state"] == "budget-paused":
+                self.set_state(name, "idle" if row["thread"] else "not-started")
+            if busy >= budget["max_concurrent"]:
+                continue
+            if rotation and rotation["phase"] in {"handover", "successor"}:
+                continue
+            if waiting_rotation:
+                if rotation["phase"] == "starting-successor":
+                    busy += await self.start_successor(name, rotation)
+                elif await self.prepare_seat(row):
                     busy += await self.request_handover(name)
                 continue
-            queued = [row for row in self.store.queued(name) if not self.held_assignment(row)]
-            queued.sort(key=lambda row: row["kind"] != "task-control")
-            # Choose the first admissible message so a paced assignment cannot hide urgent coordination.
-            message = next((msg for msg in queued if self.allowed_delivery(msg, name, budget)), None)
-            if message is None:
-                if queued:
-                    self.set_state(name, "budget-paused", budget["reason"])
-                elif row["state"] == "budget-paused":
-                    self.set_state(name, "idle" if row["thread"] else "not-started")
-                continue
-            if not await self.prepare_seat(row):
-                continue
-            busy += await self.delivery_turn(name, message)
+            if name in queue_order and await self.prepare_seat(row):
+                busy += await self.delivery_turn(name, self.store.message(queue_order[name]))
 
-    def held_assignment(self, message):
-        return (message["kind"] == "assignment" and message["task_id"] is not None
-                and self.tasks.get_task(message["task_id"])["pause_reason"] is not None)
+    def quiesce(self, *, seconds=15):
+        self.drain_until = self.now() + seconds if seconds else 0
+        return not self.occupied_turn_slots()
 
     def standing_context(self) -> str:
         try:
@@ -603,31 +502,23 @@ class Engine:
         authorizations = self.standing_context()
         if self.standing_seen.get(thread) != authorizations or message["kind"] in {"watchdog", "handover"}:
             header += "\n\n" + authorizations
-        task_paused = False
         if message["task_id"]:
             task = self.tasks.get_task(message["task_id"])
-            task_paused = task["pause_reason"] is not None
-            header += f"\nRelated task: {message['task_id']}. Current task status: {task['status']}."
-            if task_paused:
-                header += f" Paused: {task['pause_reason']}"
-            else:
-                header += " Task hold: clear."
+            header += f"\nRelated task note: {message['task_id']}. Recorded status: {task['status']}."
+            if task["pause_reason"]:
+                header += f" Recorded pause: {task['pause_reason']}"
         if name == self.project.inbox_seat and message["sender"] == ADMIN:
             budget = self.budget()
             snapshot = {key: budget[key] for key in (
                 "telemetry", "windows", "remaining_percent", "ideal_used_percent",
                 "target_remaining_percent", "max_concurrent",
-                "discretionary", "admission_stopped", "reason",
+                "discretionary", "admission_stopped", "reason", "ready_at",
             ) if key in budget}
             header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
         text = f"{header}\n\n{message['body']}"
-        can_write = (bool(seat.write) or "environment_setup" in seat.capabilities) and not task_paused and message["kind"] != "handover" and any(
-            not item["paused"] and item["status"] in {"assigned", "started"} and (
-                not item["write_scope"] or all(
-                    any(root.is_relative_to(self.project.repository / scope) for scope in item["write_scope"])
-                    for root in seat.write
-                )
-            ) for item in self.tasks.active(name)
+        can_write = (
+            (bool(seat.write) or "environment_setup" in seat.capabilities)
+            and message["kind"] != "handover"
         )
         try:
             turn = await self.runtime.turn(seat, thread, text, writable=can_write)
@@ -644,8 +535,6 @@ class Engine:
                 self.isolate_blocked_session(row, message)
                 await self.archive(thread)
                 return False
-            if name == self.project.manager_seat:
-                self.wdog_due = self.now()
             if message["kind"] == "handover":
                 await self.fail_rotation(name, str(exc))
             return False
@@ -656,10 +545,6 @@ class Engine:
         self.standing_seen[thread] = authorizations
         return True
 
-    def safe_to_rotate(self, name, rotation) -> bool:
-        active = self.tasks.active(name)
-        return not active or (bool(rotation["checkpoint"]) and all(task["status"] == "stalled" for task in active))
-
     def request_rotation(self, name, checkpoint=False):
         seat = self.seat(name)
         if not seat["thread"]:
@@ -667,8 +552,6 @@ class Engine:
         current = self.store.rotation(name)
         if current and current["phase"] not in {"pending", "failed"}:
             raise ValueError("Rotation is already in progress")
-        if checkpoint and any(task["status"] != "stalled" for task in self.tasks.active(name)):
-            raise ValueError("A checkpoint requires all current assignments to be stalled")
         with self.db:
             self.db.execute("""
                 INSERT INTO rotations (seat,phase,checkpoint) VALUES (?,'pending',?)
@@ -719,9 +602,8 @@ class Engine:
             text = (
                 "Continue this existing logical seat with the attached handover. "
                 "Acknowledge this initialization briefly. Wait for TinyRig to deliver pending messages "
-                "or an assigned task before taking further action.\n\n"
-                + rotation["handover"] + "\n\nActive work:\n"
-                + json.dumps(self.tasks.active(name), ensure_ascii=False)
+                "before taking further action.\n\n"
+                + rotation["handover"]
                 + "\n\n" + self.standing_context()
             )
             turn = await self.runtime.turn(seat, candidate, text, writable=False)
@@ -859,8 +741,6 @@ class Engine:
             self.isolate_blocked_session(row, message)
             await self.archive(thread)
             return
-        if not completed and name == self.project.manager_seat:
-            self.wdog_due = self.now()
         if message and message["kind"] == "handover":
             rotation = self.store.rotation(name)
             if completed and rotation and rotation["handover"]:
@@ -909,69 +789,18 @@ class Engine:
                 "shared.read", "shared.list", "standing.show",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
-            if op not in {"bench.run", "bench.capture", "bench.shell"}:
+            if self.extensions is not None and op in self.extensions.long_operations:
+                work = self.extensions.start(op, args, actor)
+            else:
                 result = await self.handle(op, args, actor)
                 if op == "message.send" and args["recipient"] == ADMIN:
                     self.explicit_replies.add((thread, turn))
                 self.wake.set()
                 return result
-            task = self.tasks.get_task(args["id"])
-            if task["owner"] != actor or task["status"] != "started":
-                raise ValueError("A started task assigned to this seat is required")
-            if task["pause_reason"] is not None:
-                raise ValueError("This task is paused")
-            if self.bench_running:
-                raise ValueError("Another host bench command is running")
-            port_name = args.get("port")
-            port = self.bench.ports.get(port_name)
-            if port_name is not None and (port is None or port.baud is None):
-                raise ValueError("Choose a USB port configured for serial capture")
-            details = {"port": port_name} if port else {}
-            if op == "bench.capture":
-                seconds = integer(args["seconds"], "capture seconds", 1, 60)
-                work = usb.capture(port, seconds)
-            elif op == "bench.shell":
-                details["argv"] = args["argv"]
-                trace_port = args.get("trace_port")
-                if trace_port is not None:
-                    details["trace_port"] = trace_port
-                work = bench_shell.run(self.state, actor, args["argv"], args.get("timeout", 30), trace_port)
-            else:
-                command = self.bench_command(args["name"])
-                if command.task is not None and command.task != args["id"]:
-                    raise ValueError(f"This host bench command is registered for {command.task}")
-                details["name"] = args["name"]
-                shared_file = args.get("shared_file")
-                if shared_file is not None:
-                    details["shared_file"] = shared_file
-                work = bench.run(command, self.state, shared_file, port)
-            with self.db:
-                self.tasks.record(task["seq"], actor, op, self.now(), details)
-            self.bench_running = True
-        receipt = {"error": "Interrupted"}
         try:
-            result = await work
-            receipt = {key: value for key, value in result.items()
-                       if key in {"exit_code", "timed_out", "truncated"}}
-            if port:
-                receipt["serial_events"] = len(result.get("serial", result)["events"])
-        except (OSError, ValueError, asyncio.CancelledError) as error:
-            receipt = {"error": str(error) or "Cancelled"}
-            raise
+            return await work
         finally:
-            async with self.lock:
-                self.bench_running = False
-                with self.db:
-                    self.tasks.record(task["seq"], actor, "bench.result", self.now(),
-                                      details | receipt)
-                self.wake.set()
-        return result
-
-    def bench_command(self, name):
-        command = self.bench.commands.get(name)
-        if command is None:
-            raise ValueError("Unknown host bench command. Use the bench list tool.")
-        return command
+            self.wake.set()
 
     async def dispatch(self, op: str, args: dict, actor: str = ADMIN):
         if actor != ADMIN:
@@ -1163,187 +992,22 @@ class Engine:
                 COUNT(CASE WHEN t.status='stalled' THEN 1 END) AS stalled,
                 COUNT(CASE WHEN t.status='submitted' THEN 1 END) AS submitted,
                 COUNT(CASE WHEN t.status='completed' THEN 1 END) AS completed,
+                COUNT(CASE WHEN t.status='failed' THEN 1 END) AS failed,
                 COUNT(CASE WHEN t.status='obsolete' THEN 1 END) AS obsolete
             FROM objectives o LEFT JOIN tasks t ON t.objective_seq=o.seq
             GROUP BY o.seq ORDER BY o.seq DESC
         """)
-        stages = ("queued", "started", "stalled", "submitted", "completed", "obsolete")
+        stages = ("queued", "started", "stalled", "submitted", "completed", "failed", "obsolete")
         return [
             self.tasks.objective(row) | {"counts": {stage: row[stage] for stage in stages
-                                                   if stage != "obsolete" or row[stage]}}
+                                                   if stage not in {"failed", "obsolete"} or row[stage]}}
             for row in rows
         ]
 
-    def scoped_write(self, seat, args):
-        path = files.file_path(self.project, seat, args["path"], write=True)
-        for task in self.tasks.active(seat.name):
-            if task["status"] != "started" or task["paused"]:
-                continue
-            if not task["write_scope"] or any(path.is_relative_to(Path(scope)) for scope in task["write_scope"]):
-                return files.write_file(self.project, seat, args["path"], args["content"])
-        raise ValueError("A started task covering this file is required")
-
-    def assign_gate(self, name):
-        self.seat(name)
-        rotation = self.store.rotation(name)
-        if rotation and rotation["phase"] != "failed":
-            raise ValueError(f"{name} is waiting for a context rotation")
-
-    def close_task(self, op, args, actor):
-        task = self.tasks.get_task(args["id"])
-        if op == "task.obe" and task["status"] == "obsolete":
-            return self.tasks.handle(op, args, actor)
-        owner = self.store.seat(task["owner"])
-        if owner and owner["active_turn"]:
-            raise ValueError(f"Wait for {task['owner']}'s current turn to finish before closing {args['id']}")
-        with self.db:
-            self.db.execute("BEGIN")
-            closed = self.tasks.handle(op, args, actor)
-            reason = "Task marked OBE" if op == "task.obe" else "Task closed as failed"
-            self.db.execute("""
-                UPDATE messages SET state='cancelled', error=?
-                WHERE task_id=? AND kind='assignment' AND state IN ('queued', 'failed', 'uncertain')
-            """, (reason, args["id"]))
-            self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{args['id']}",))
-            return closed
-
-    async def git_status(self, actor):
-        seat = self.project.seats.get(actor)
-        if seat is None:
-            raise ValueError("Git status is scoped to a seat. Operators can use Git from the project folder.")
-        repo = self.project.repository
-        scope = list(dict.fromkeys(root.relative_to(repo).as_posix() for root in seat.read + seat.write))
-        if not scope:
-            raise ValueError("Git status requires a readable repository directory")
-        result = await asyncio.to_thread(gitops.status, repo, scope)
-        visible = []
-        for change in result["changes"]:
-            try:
-                path = files.file_path(self.project, seat, change["path"], write=False)
-                if (repo / path).resolve() == repo / path:
-                    visible.append(change)
-            except (OSError, RuntimeError, ValueError):
-                continue
-        return result | {"changes": visible[:500], "truncated": len(visible) > 500}
-
-    def commit_task(self, task_id):
-        task = self.tasks.task(self.tasks.get_task(task_id))
-        if task["paused"]:
-            raise ValueError("This task is paused")
-        name = task["owner"]
-        if name not in self.project.seats or "git_commit" not in self.project.seats[name].capabilities:
-            raise ValueError("This task has no assignee with Git commit authority")
-        roots = self.project.seats[name].write
-        scope = self.tasks.scope_paths(task["write_scope"])
-        if not scope or not all(any(path.is_relative_to(root) for root in roots) for path in scope):
-            raise ValueError("A task approved for Git requires an explicit write scope within the assignee's directories")
-        return task
-
-    async def authorize_commit(self, task_id):
-        task = self.commit_task(task_id)
-        if task["status"] not in {"assigned", "started"}:
-            raise ValueError("Authorize a local commit while the task is assigned or started")
-        target = await asyncio.to_thread(gitops.current, self.project.repository)
-        grant = {
-            "id": task["id"], "seat": task["owner"], "scope": task["write_scope"],
-            "target": target, "authorized_at": self.now(),
-        }
-        with self.db:
-            self.store.save_setting(f"git_approval:{task['id']}", grant)
-            self.tasks.record(self.tasks.get_task(task["id"])["seq"], ADMIN, "authorize-commit", self.now(), grant)
-        return grant
-
-    async def commit_scoped(self, actor, args):
-        task = self.commit_task(args["id"])
-        grant_key = f"git_approval:{task['id']}"
-        grant = self.store.setting(grant_key)
-        if actor != task["owner"] or task["status"] != "started":
-            raise ValueError("Only the seat performing this started task can make its scoped commit")
-        if not grant or grant.get("used_commit") or grant["seat"] != actor or grant["scope"] != task["write_scope"]:
-            raise ValueError("One-time operator authorization is required for this local commit")
-        message = args["message"].strip()
-        if not message or len(message.encode("utf-8")) > 1024:
-            raise ValueError("Commit message must be nonempty and at most 1 KiB")
-        result = await asyncio.to_thread(
-            gitops.commit, self.project.repository, grant["scope"], grant["target"],
-            f"{message}\n\nTinyRig-Task: {task['id']}\nTinyRig-Seat: {actor}",
-        )
-        with self.db:
-            self.store.save_setting(grant_key, grant | {"used_commit": result["head"]})
-            self.tasks.record(self.tasks.get_task(task["id"])["seq"], actor, "commit", self.now(), result)
-        return result
-
     async def handle(self, op, args, actor):
         name = args.get("seat")
-        if op == "environment.packages.status":
-            return {
-                "enabled": os.environ.get("TINYRIG_MANAGE_PACKAGES") == "1",
-                "installed": self.store.setting("managed_packages", []),
-                "request": self.store.setting("package_request"),
-            }
-        if op == "environment.packages.set":
-            if os.environ.get("TINYRIG_MANAGE_PACKAGES") != "1":
-                raise ValueError("Start this container with managed packages enabled")
-            task = self.tasks.get_task(args["id"])
-            if actor == ADMIN or task["owner"] != actor or task["status"] != "started" or task["pause_reason"]:
-                raise ValueError("A started, unpaused Environment assignment is required")
-            packages = package_names(args["packages"])
-            existing = self.store.setting("package_request")
-            if existing and existing["state"] == "queued":
-                raise ValueError("A package rebuild is already queued")
-            if packages == self.store.setting("managed_packages", []):
-                return {"state": "applied", "packages": packages}
-            with self.db:
-                record = {"packages": packages, "seat": actor, "task": args["id"], "state": "queued"}
-                self.store.save_setting("package_request", record)
-            return record
-        if op in {"container.packages.drain", "container.packages.finish"}:
-            if actor != ADMIN:
-                raise ValueError("The host launcher owns package rebuilds")
-            if op.endswith(".drain"):
-                self.package_drain_until = self.now() + 15
-                busy = self.db.execute("SELECT 1 FROM seats WHERE active_turn IS NOT NULL").fetchone()
-                rotating = self.db.execute("SELECT 1 FROM rotations WHERE phase IN ('handover','successor')").fetchone()
-                return {"ready": not (busy or rotating or self.bench_running)}
-            record = self.store.setting("package_request")
-            if record and record["state"] == "queued":
-                error = args.get("error")
-                receipt = None
-                if not error and record["packages"] and PACKAGE_RECEIPT.is_file():
-                    rows = PACKAGE_RECEIPT.read_text().splitlines()
-                    receipt = {
-                        "command": f"{APT_INSTALL} {' '.join(record['packages'])}",
-                        "exit_code": 0,
-                        "packages": [
-                            dict(zip(("name", "version", "status"), row.split("\t"), strict=True))
-                            for row in rows
-                        ],
-                    }
-                with self.db:
-                    self.store.save_setting("package_request", record | {
-                        "state": "failed" if error else "applied", "error": error, "receipt": receipt,
-                    })
-                    if not error:
-                        self.store.save_setting("managed_packages", record["packages"])
-                    body = f"Factory package rebuild failed: {error}" if error else (
-                        f"The factory restarted with the managed packages: {', '.join(record['packages']) or '(empty list)'}. "
-                        "Use environment.packages.status for the Debian package receipt, then verify the tools in your current container."
-                    )
-                    self.store.enqueue("tinyrig", record["seat"], body, task_id=record["task"], kind="task-control")
-            self.package_drain_until = 0
-            return {"finished": True}
-        if op in {"task.close-failed", "task.obe"}:
-            return self.close_task(op, args, actor)
-        if op == "task.assign":
-            if name == self.project.manager_seat:
-                raise ValueError("The Project Manager coordinates work. Assign this task to an execution seat.")
-            self.assign_gate(name)
-            if "task_report" not in self.project.seats[name].capabilities:
-                raise ValueError("Assigned seats must be able to report progress")
-        if op == "task.reject":
-            self.assign_gate(self.tasks.get_task(args.get("id"))["owner"])
-        if op == "task.authorize-commit":
-            return await self.authorize_commit(args.get("id"))
+        if self.extensions is not None and op in self.extensions.controls:
+            return await self.extensions.handle(op, args, actor, self.store, self.quiesce)
         if op.startswith(("task.", "objective.")):
             if op == "objective.create":
                 args = {"body": self.message_body(args.get("body"))}
@@ -1357,12 +1021,8 @@ class Engine:
                 self.seat(name)
                 seat = self.project.seats[name]
                 result = self.project.inspect(name) | {"tools": operations.native_tools(seat)}
-                if "bench" in seat.capabilities:
-                    result["bench_commands"] = {key: value.description for key, value in self.bench.commands.items()}
-                    result["bench_usb_ports"] = list(self.bench.ports)
-                if "bench_shell" in seat.capabilities:
-                    result["bench_shell_devices"] = [str(path) for path in bench_shell.devices()]
-                    result["usb_trace_ports"] = usb_trace.ports()
+                if self.extensions is not None:
+                    result.update(self.extensions.inspect(seat))
                 return result
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)
@@ -1469,13 +1129,10 @@ class Engine:
                 return self.budget()
             case "watchdog.status":
                 return self.watchdog()
-            case "watchdog.enable" | "watchdog.disable" | "watchdog.interval":
+            case "watchdog.interval":
                 with self.db:
-                    if op == "watchdog.interval":
-                        self.store.save_setting("watchdog_interval",
-                                                number(args.get("minutes"), "watchdog interval", 0.01, 1440))
-                    else:
-                        self.store.save_setting("watchdog_enabled", op == "watchdog.enable")
+                    self.store.save_setting("watchdog_interval",
+                                            number(args.get("minutes"), "watchdog interval", 0.01, 1440))
                 self.wdog_due = self.now() + self.watchdog()["interval_minutes"] * 60
                 return self.watchdog()
             case "skill.read":
@@ -1488,7 +1145,7 @@ class Engine:
             case "file.read":
                 return files.read_file(self.project, self.project.seats[actor], args["path"])
             case "file.write":
-                return self.scoped_write(self.project.seats[actor], args)
+                return files.write_file(self.project, self.project.seats[actor], args["path"], args["content"])
             case "shared.list":
                 return files.list_entries(self.state / "shared", files.shared_path(args["path"], directory=True))
             case "shared.read":
@@ -1499,18 +1156,5 @@ class Engine:
             case "shared.remove":
                 relative = files.shared_path(args["path"], owner=actor)
                 return files.remove_shared_file(self.state / "shared", relative)
-            case "bench.list":
-                return [{"name": name, "description": command.description, "timeout": command.timeout,
-                         "task": command.task, "accepts_shared_file": command.accepts_shared_file}
-                        for name, command in self.bench.commands.items()]
-            case "bench.inspect":
-                return bench.inspect(self.bench_command(args["name"]))
-            case "bench.devices":
-                return {name: usb.inventory(port) | {"baud": port.baud, "assert_dtr": port.assert_dtr}
-                        for name, port in self.bench.ports.items()}
-            case "git.status":
-                return await self.git_status(actor)
-            case "git.commit":
-                return await self.commit_scoped(actor, args)
             case _:
                 raise ValueError(f"Unknown operation: {op}")

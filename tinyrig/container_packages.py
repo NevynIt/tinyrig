@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 PACKAGE_RECEIPT = Path("/opt/tinyrig/managed-packages.tsv")
+MANAGED_PACKAGES = "managed-packages.json"
 APT_INSTALL = "apt-get install -y --no-install-recommends"
 
 

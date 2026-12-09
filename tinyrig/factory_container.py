@@ -16,7 +16,7 @@ from pathlib import Path
 from . import config, gitops, server, usb
 from .bench_shell import ALSA_DEVICES, DEVICE_DIRECTORIES, DEVICE_ENV
 from .usb_trace import TRACE_ENV
-from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
+from .container_packages import APT_INSTALL, MANAGED_PACKAGES, PACKAGE_RECEIPT, package_names
 
 DEFAULTS = '''\
 base_image = "docker.io/library/debian:bookworm-slim"
@@ -37,7 +37,6 @@ packages = []
 '''
 CONTAINER_STATE = "/var/lib/tinyrig"
 MIDI_SEQUENCER = ALSA_DEVICES / "seq"
-MANAGED_PACKAGES = "managed-packages.json"
 
 
 def load_settings(state: Path, *, prepare: bool) -> dict:
