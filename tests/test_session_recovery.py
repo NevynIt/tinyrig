@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from test_engine_resources import Clock, Runtime, created_task, project
+from test_engine_resources import Clock, Runtime, project
 from tinyrig import sessions
 from tinyrig.codex import CodexError, CodexRuntime
 from tinyrig.engine import Engine
@@ -191,38 +191,48 @@ def test_failed_execution_turn_does_not_disable_seat(tmp_path):
     asyncio.run(verify())
 
 
-def test_policy_block_holds_execution_work_and_releases_seat_for_another_objective(tmp_path):
+def test_blocked_delivery_preserves_assignment_and_passes_peer_notes(tmp_path):
     async def verify():
         engine = Engine(project(), tmp_path / "seat.db", Clock())
         runtime = ObservableRuntime(engine)
         await engine.open(runtime)
         try:
-            blocked_task = await created_task(engine)
+            scope = await engine.dispatch("objective.create", {"body": "Improve the example."})
+            task = await engine.dispatch("task.create", {
+                "objective": scope["id"], "title": "Update example", "description": "Check the sample.",
+                "criteria": "Show its output.",
+            })
+            await engine.dispatch("message.send", {"recipient": "project_manager", "body": "Assign the example check."})
+            await engine.step()
+            _, pm_thread, pm_turn, _, _ = runtime.turns[-1]
+            await engine.tool(pm_thread, "tinyrig_task_assign", {"id": task["id"], "seat": "formatter"}, pm_turn)
+            await runtime.complete(pm_thread, pm_turn)
             await engine.step()
             _, thread, turn, _, _ = runtime.turns[-1]
-            related = await engine.dispatch("message.send", {
-                "recipient": "formatter", "body": "Additional notes on this review.", "task_id": blocked_task,
-            })
             engine.emit("turn/completed", {"threadId": thread, "turn": {
                 "id": turn, "status": "failed", "error": {"message": "This content was flagged for possible cybersecurity risk."},
             }})
             await engine.step()
-            assert engine.store.message(related["id"])["state"] == "held"
-            retained = await engine.dispatch("task.show", {"id": blocked_task})
-            assert retained["paused"] and retained["owner"] is None
-            assert retained["history"][-1]["details"]["previous_owner"] == "formatter"
-            assert len(runtime.turns) == 1
-            second = await created_task(engine)
+            retained = await engine.dispatch("task.show", {"id": task["id"]})
+            assert not retained["paused"] and retained["owner"] == "formatter" and retained["status"] == "assigned"
+            notice = [item for item in runtime.turns if item[0] == "project_manager"][-1]
+            assert "Codex blocked delivery" in notice[3] and "Check the sample." not in notice[3]
+            await engine.dispatch("message.send", {"recipient": "normalizer", "body": "Ask about the example."})
             await engine.step()
-            assert len(runtime.turns) == 2 and runtime.turns[-1][1] != thread
-            assert engine.seat_status("formatter")["active_task"] == second
-            assert runtime.resumes == []
-            result = await engine.dispatch("inbox.task_summary", {})
-            assert result["issues"][0]["generation"] == 1
+            _, peer_thread, peer_turn, _, _ = runtime.turns[-1]
+            peer_note = await engine.tool(peer_thread, "tinyrig_message_send", {
+                "recipient": "formatter", "body": "Is the example available for reference?", "task_id": task["id"],
+            }, peer_turn)
+            await engine.step()
+            assert engine.store.message(peer_note["id"])["state"] == "delivered"
+            assert runtime.turns[-1][1] != thread and "Is the example available" in runtime.turns[-1][3]
+            issue, = (await engine.dispatch("inbox.task_summary", {}))["issues"]
+            assert issue["state"] == "blocked" and issue["generation"] == 1
         finally:
             await engine.close()
 
     asyncio.run(verify())
+
 
 @pytest.mark.skipif(
     not os.environ.get("TINYRIG_NATIVE_PROBE") or shutil.which("codex") is None,

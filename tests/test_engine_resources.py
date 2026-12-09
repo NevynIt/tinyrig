@@ -277,7 +277,7 @@ def test_ordinary_pm_turn_failure_leaves_other_work_eligible(tmp_path):
 
 
 @pytest.mark.parametrize("restart", [False, True])
-def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(tmp_path, restart):
+def test_pm_delivers_notes_and_independent_results_after_block_without_watchdog(tmp_path, restart):
     async def verify():
         clock = Clock()
         database = tmp_path / "pm.db"
@@ -293,7 +293,10 @@ def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(t
             await engine.step()
             _, thread, turn, _, _ = next(entry for entry in runtime.turns if entry[0] == manager)
             failed = engine.db.execute("SELECT id FROM messages WHERE thread=? AND turn=?", (thread, turn)).fetchone()["id"]
-            related = await engine.dispatch("message.send", {"recipient": manager, "body": "Related review.", "task_id": task})
+            await engine.dispatch("task.pause", {"id": task, "reason": "Wait for a decision."})
+            related = await engine.dispatch("message.send", {
+                "recipient": manager, "body": "Who should I tell about the pause?", "task_id": task,
+            })
             scope = (await engine.dispatch("task.show", {"id": task}))["objective"]
             notes = await engine.dispatch("task.create", {
                 "objective": scope, "title": "Explain the example", "description": "Review the quick start.",
@@ -322,33 +325,48 @@ def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(t
                 }})
             await engine.step()
             assert engine.store.message(failed)["state"] == "blocked"
-            assert engine.store.message(related["id"])["state"] == "held"
-            assert engine.store.message(independent)["state"] == "delivered"
+            assert engine.store.message(related["id"])["state"] == "delivered"
             assert thread not in runtime.resumes and thread in runtime.archives
             fresh = engine.seat_status(manager)
             assert fresh["thread"] != thread and fresh["generation"] == 2
-            assert fresh["active_task"] == notes["id"]
-            [turn_start] = [entry for entry in runtime.turns if entry[1] == fresh["thread"]]
-            assert "Checked the quick start offline." in turn_start[3]
-            assert not engine.watchdog()["enabled"]
+            [question] = [entry for entry in runtime.turns if entry[1] == fresh["thread"]]
+            assert "Who should I tell about the pause?" in question[3] and "Review evidence." not in question[3]
+            await runtime.complete(fresh["thread"], fresh["active_turn"])
+            await engine.step()
+            assert engine.store.message(independent)["state"] == "delivered"
+            assert "Checked the quick start offline." in runtime.turns[-1][3]
+            assert (await engine.dispatch("task.show", {"id": task}))["pause_reason"] == "Wait for a decision."
             assert engine.db.execute("SELECT COUNT(*) FROM messages WHERE kind='watchdog'").fetchone()[0] == 0
-            assert all(text not in turn_start[3] for text in ("Review evidence.", "Related review."))
-            assert (await engine.dispatch("task.show", {"id": task}))["paused"]
             with pytest.raises(ValueError, match="blocked"):
                 await engine.dispatch("message.retry", {"id": failed})
-            with pytest.raises(ValueError, match="blocked"):
-                await engine.dispatch("task.unpause", {"id": task})
-            held = next(item for item in (await engine.dispatch("inbox.task_summary", {}))["queues"]
-                        if item["seat"] == manager and item["task_ids"] == [task])
-            assert "blocked Codex turn" in held["reason"]
-            routed = await engine.dispatch("message.send", {
-                "recipient": "normalizer", "body": "More about the blocked review.", "task_id": task,
-            })
-            assert routed["state"] == "held"
-            with engine.db:
-                stop = engine.store.enqueue("tinyrig", "formatter", "Stop at the task hold.",
-                                            task_id=task, kind="task-control")
-            assert stop["state"] == "queued"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_legacy_peer_delivery_restores_original_ids_and_leaves_stale_snapshots_in_history(tmp_path):
+    async def verify():
+        engine = Engine(project(), tmp_path / "legacy.db", Clock())
+        manager = engine.project.manager_seat
+        task = await created_task(engine)
+        with engine.db:
+            row = engine.tasks.get_task(task)
+            engine.tasks.change(row, "human", "complete", status="completed")
+            note = engine.store.enqueue("formatter", manager, "A reference for future work.", task_id=task)
+            snapshot = engine.store.enqueue("tinyrig", manager, "An old snapshot.", kind="watchdog")
+            engine.db.execute(
+                "UPDATE messages SET state='held', error=? WHERE id IN (?, ?)",
+                ("Held after a blocked Codex turn", note["id"], snapshot["id"]),
+            )
+        await engine.open(Runtime(engine))
+        try:
+            restored = engine.store.message(note["id"])
+            assert restored["state"] == "queued" and restored["timestamp"] == note["timestamp"]
+            assert restored["body"] == note["body"]
+            assert engine.store.message(snapshot["id"])["state"] == "obsolete"
+            await engine.step()
+            assert engine.store.message(note["id"])["state"] == "delivered"
         finally:
             await engine.close()
 

@@ -15,17 +15,14 @@ from . import bench, bench_shell, files, gitops, governor, operations, sessions,
 from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
-from .store import DELIVERY_HOLD, Store
-from .tasks import ACTIVE, TERMINAL, TaskBoard
+from .store import Store
+from .tasks import ACTIVE, TaskBoard
 
 LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
 POLL_LIMITS_SECONDS = 60
 TURN_PENDING = "starting"
 ADMIN = "human"
-
-TASK_HOLD = "Codex blocked a turn on this task. Evidence is preserved."
-
 
 def provider_blocked(error: str | None) -> bool:
     reason = (error or "").casefold()
@@ -89,27 +86,15 @@ class Engine:
 
     def isolate_blocked_session(self, row, message):
         name, thread = row["name"], row["thread"]
-        task = self.tasks.get_task(message["task_id"]) if message and message["task_id"] else None
         with self.db:
             if message:
                 self.db.execute("UPDATE messages SET state='blocked' WHERE id=?", (message["id"],))
-            if task and task["owner"] == name and task["status"] in ACTIVE:
-                self.tasks.change(
-                    task, "tinyrig", "release-blocked-assignment", owner=None, status="backlog",
-                    pause_reason=task["pause_reason"] or TASK_HOLD,
-                    event_details={"previous_owner": name, "previous_status": task["status"]},
-                )
-                self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{message['task_id']}",))
-            elif task and task["status"] not in TERMINAL and task["pause_reason"] is None:
-                if task["owner"] and task["status"] in ACTIVE:
-                    self.tasks.set_pause("task.pause", {"id": message["task_id"], "reason": TASK_HOLD}, "tinyrig")
-                else:
-                    self.tasks.change(task, "tinyrig", "pause", pause_reason=TASK_HOLD)
-            if task:
-                self.db.execute("""
-                    UPDATE messages SET state='held', error=?
-                    WHERE state='queued' AND task_id=? AND kind<>'task-control'
-                """, (DELIVERY_HOLD, message["task_id"]))
+                if message["sender"] in self.project.seats:
+                    self.store.enqueue(
+                        "tinyrig", message["sender"],
+                        f'Codex blocked delivery #{message["id"]} to {name}. The original delivery is in history.',
+                        task_id=message["task_id"], kind="delivery-status",
+                    )
             self.db.execute("""
                 UPDATE seats SET thread=NULL, state=CASE WHEN stopped THEN 'offline' ELSE 'idle' END,
                     active_turn=NULL, error=NULL,
@@ -163,7 +148,7 @@ class Engine:
                 self.isolate_recorded_block(row)
             elif row["thread"] and not row["stopped"] and not row["active_turn"]:
                 self.set_state(name, "idle")
-        self.store.restore_held_submissions(self.project.manager_seat)
+        self.store.restore_legacy_deliveries()
         for row in self.db.execute(
             "SELECT seat, thread FROM generations WHERE archived_at IS NULL AND archive_error IS NOT NULL"
         ).fetchall():
@@ -267,10 +252,7 @@ class Engine:
         seats = {name: self.seat_status(name) for name in self.project.seats}
         tasks = self.tasks.outstanding()
         assignments, attention = [], []
-        review_holds = self.store.blocked_tasks()
         for task in tasks:
-            if task["id"] in review_holds:
-                continue
             owner = seats.get(task["owner"], {})
             waiting = self.watchdog_wait(task, owner)
             brief = {key: task[key] for key in (
@@ -532,7 +514,7 @@ class Engine:
 
     def delivery_wait(self, message, seat, budget, busy):
         if message["state"] == "held":
-            return DELIVERY_HOLD
+            return message["error"] or "Delivery held"
         if self.held_assignment(message):
             return "Task is paused"
         if seat["stopped"]:
@@ -1358,12 +1340,6 @@ class Engine:
             self.assign_gate(name)
             if "task_report" not in self.project.seats[name].capabilities:
                 raise ValueError("Assigned seats must be able to report progress")
-        if op in {"task.accept", "task.reject", "task.unpause"}:
-            blocked_review = self.db.execute("""
-                SELECT 1 FROM messages WHERE state='blocked' AND task_id=? LIMIT 1
-            """, (args.get("id"),)).fetchone()
-            if blocked_review:
-                raise ValueError("Codex blocked the review of this task. Its result remains on hold.")
         if op == "task.reject":
             self.assign_gate(self.tasks.get_task(args.get("id"))["owner"])
         if op == "task.authorize-commit":
@@ -1432,9 +1408,8 @@ class Engine:
                         if row["state"] in {"queued", "held"} and row["recipient"] == name else dict(row) for row in rows]
             case "message.retry":
                 message = self.store.message(args.get("id"))
-                if (provider_blocked(message["error"]) or message["state"] == "blocked"
-                        or (message["kind"] != "task-control" and message["task_id"] in self.store.blocked_tasks())):
-                    raise ValueError("Codex blocked this delivery or its task. The original delivery is preserved.")
+                if provider_blocked(message["error"]) or message["state"] == "blocked":
+                    raise ValueError("Codex blocked this delivery. The original delivery is preserved.")
                 if message["state"] not in {"failed", "uncertain"} or message["kind"] == "handover":
                     raise ValueError("Only failed or uncertain regular messages can be retried")
                 recipient = self.seat(message["recipient"])
