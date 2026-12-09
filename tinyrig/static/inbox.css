@@ -222,6 +222,18 @@ h1 {
   gap: .2rem .7rem;
 }
 
+.message .read-aloud {
+  min-height: 1.5rem;
+  padding: 0 .1rem;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: .8rem;
+  font-weight: normal;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+
 time {
   margin-left: auto;
   color: var(--muted);
@@ -306,6 +318,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, summary:focus
 }
 
 button:disabled { opacity: .6; cursor: wait; }
+.dictate { margin-inline-start: auto; min-width: 2.75rem; padding-inline: .4rem; font-size: 1.15rem; }
+.dictate[aria-pressed="true"] { background: var(--action); color: var(--on-action); }
 .send { background: var(--action); border-color: var(--action); color: var(--on-action); }
 #status { margin: .35rem 0 0; font-size: .83rem; color: var(--muted); }
 #status:empty { margin: 0; }
