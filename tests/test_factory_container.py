@@ -62,8 +62,10 @@ def test_factory_container_can_initialize_and_clone_git(tmp_path, monkeypatch):
         gitops.check_container_checkout(linked)
 
 
-@pytest.mark.parametrize("midi_sequencer", [False, True])
-def test_factory_container_launch_mounts_only_project_state_and_selected_devices(tmp_path, monkeypatch, midi_sequencer):
+@pytest.mark.parametrize("midi_sequencer,hotplug", [(False, False), (True, False), (True, True)])
+def test_factory_container_launch_mounts_only_project_state_and_selected_devices(
+    tmp_path, monkeypatch, midi_sequencer, hotplug,
+):
     repo = tmp_path / "project"
     shutil.copytree(ROOT / "examples/two-modules", repo)
     shutil.copyfile(ROOT / "factory.toml", repo / "factory.toml")
@@ -82,6 +84,11 @@ def test_factory_container_launch_mounts_only_project_state_and_selected_devices
         return Path("/dev/bus/usb/003/012")
 
     monkeypatch.setattr(usb, "device_node", resolve_device)
+    if hotplug:
+        monkeypatch.setattr(factory_container, "hotplug_mounts", lambda _: [
+            (Path("/dev/tinyrig/fixture/usb"), Path("/dev/bus/usb")),
+            (Path("/dev/tinyrig/fixture/serial"), Path("/dev/bench-serial")),
+        ])
     monkeypatch.setattr(factory_container, "podman", lambda _: ["podman"])
     launches = []
 
@@ -95,18 +102,28 @@ def test_factory_container_launch_mounts_only_project_state_and_selected_devices
     monkeypatch.setattr(factory_container, "run_podman", launch)
     monkeypatch.setenv("TINYRIG_INBOX_PASSWORD", "test-inbox-password")
     factory_container.start(settings, state, project, 9876)
-    assert devices == [("target", "3-1", ("2e8a:0003",))]
-    assert {arg for arg in launches if arg.startswith("--volume=")} == {
+    assert devices == ([] if hotplug else [("target", "3-1", ("2e8a:0003",))])
+    volumes = {
         f"--volume={repo}:{repo}:rw", f"--volume={state}:/var/lib/tinyrig:rw",
     }
-    device_args = [
-        "--device=/dev/bus/usb/003/012:/dev/bus/usb/003/012:rw",
-    ]
+    device_args = []
+    expected_nodes = []
+    if hotplug:
+        volumes.update({
+            "--volume=/dev/tinyrig/fixture/usb:/dev/bus/usb:ro,dev,noexec",
+            "--volume=/dev/tinyrig/fixture/serial:/dev/bench-serial:ro,dev,noexec",
+        })
+    else:
+        device_args.append("--device=/dev/bus/usb/003/012:/dev/bus/usb/003/012:rw")
+        expected_nodes.append("/dev/bus/usb/003/012")
     if midi_sequencer:
         device_args.append("--device=/dev/null:/dev/null:rw")
+        expected_nodes.append("/dev/null")
+    if hotplug:
+        expected_nodes.extend(("/dev/bus/usb", "/dev/bench-serial"))
+    assert {arg for arg in launches if arg.startswith("--volume=")} == volumes
     assert [arg for arg in launches if arg.startswith("--device=")] == device_args
-    expected_nodes = "/dev/bus/usb/003/012:/dev/null" if midi_sequencer else "/dev/bus/usb/003/012"
-    assert f"--env=TINYRIG_BENCH_DEVICES={expected_nodes}" in launches
+    assert f"--env=TINYRIG_BENCH_DEVICES={':'.join(expected_nodes)}" in launches
     assert "--publish=127.0.0.1:9876:8765" in launches
     assert "test-inbox-password" not in launches
     assert {"--read-only", "--cap-drop=ALL", f"--user={os.getuid()}:{os.getgid()}"} <= set(launches)

@@ -6,15 +6,18 @@ from pathlib import Path
 
 from .bench import Command, run_process
 from .config import integer
+from .usb import HOTPLUG_SERIAL, USBFS
 
 DEVICE_ENV = "TINYRIG_BENCH_DEVICES"
 DEVICE_PATH = re.compile(r"/dev/(?:bus/usb/\d{3}/\d{3}|tty(?:ACM|USB)\d+|snd/seq)")
+DEVICE_DIRECTORIES = (USBFS, HOTPLUG_SERIAL)
 
 
 def devices() -> tuple[Path, ...]:
     return tuple(
-        Path(path) for path in os.environ.get(DEVICE_ENV, "").split(":")
-        if DEVICE_PATH.fullmatch(path) and Path(path).is_char_device()
+        path for path in map(Path, os.environ.get(DEVICE_ENV, "").split(":"))
+        if (path in DEVICE_DIRECTORIES and path.is_dir())
+        or (DEVICE_PATH.fullmatch(str(path)) and path.is_char_device())
     )
 
 

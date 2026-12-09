@@ -14,7 +14,7 @@ from importlib.metadata import requires
 from pathlib import Path
 
 from . import config, gitops, server, usb
-from .bench_shell import DEVICE_ENV
+from .bench_shell import DEVICE_DIRECTORIES, DEVICE_ENV
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 
 DEFAULTS = '''\
@@ -24,6 +24,7 @@ packages = []
 
 # Allow ALSA MIDI clients to use the host sequencer.
 # midi_sequencer = true
+# usb_hotplug = "/dev/tinyrig/my-factory"
 
 # Select only the USB ports this factory should see. List each allowed USB ID.
 # [usb.target]
@@ -47,7 +48,7 @@ def load_settings(state: Path, *, prepare: bool) -> dict:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError(f"{path} must be a private regular file owned by the operator")
         return config.table(tomllib.load(stream), str(path), {
-            "base_image", "codex_version", "packages", "keep_groups", "runtime", "usb", "midi_sequencer",
+            "base_image", "codex_version", "packages", "keep_groups", "runtime", "usb", "midi_sequencer", "usb_hotplug",
         })
 
 
@@ -67,6 +68,20 @@ def selected_usb(settings: dict) -> list[Path]:
         if config.boolean(spec.get("serial", False), f"{label}.serial"):
             devices.extend(usb.serial_device_nodes(port))
     return list(dict.fromkeys(devices))
+
+
+def hotplug_mounts(settings: dict) -> list[tuple[Path, Path]]:
+    value = settings.get("usb_hotplug")
+    if value is None:
+        return []
+    root = Path(config.string(value, "container usb_hotplug"))
+    if root.parent != Path("/dev/tinyrig") or config.NAME.fullmatch(root.name) is None:
+        raise ValueError("Use a prepared USB hotplug directory directly under /dev/tinyrig")
+    for path in (root.parent, root, root / "usb", root / "serial"):
+        if (not path.is_dir() or path.is_symlink() or path.stat().st_uid != 0
+                or path.stat().st_mode & 0o022):
+            raise ValueError(f"{path} must be a root-owned USB hotplug directory")
+    return list(zip((root / "usb", root / "serial"), DEVICE_DIRECTORIES, strict=True))
 
 
 def image_name(state: Path) -> str:
@@ -172,7 +187,8 @@ def start(settings: dict, state: Path, project: config.Project, port: int, *, ma
             raise ValueError("Keep the factory and project TOML files inside the mounted project repository")
     if (project.repository / ".git").exists():
         gitops.check_container_checkout(project.repository)
-    devices = selected_usb(settings)
+    hotplug = hotplug_mounts(settings)
+    devices = [] if hotplug else selected_usb(settings)
     if config.boolean(settings.get("midi_sequencer", False), "container midi_sequencer"):
         if not MIDI_SEQUENCER.is_char_device() or not os.access(MIDI_SEQUENCER, os.R_OK | os.W_OK):
             raise ValueError(f"The service account needs read and write access to {MIDI_SEQUENCER} for ALSA MIDI")
@@ -190,10 +206,13 @@ def start(settings: dict, state: Path, project: config.Project, port: int, *, ma
         args.append("--group-add=keep-groups")
     if os.environ.get("TINYRIG_INBOX_PASSWORD"):
         args.extend((f"--publish=127.0.0.1:{port}:8765", "--env=TINYRIG_INBOX_PASSWORD", "--env=TINYRIG_INBOX_USERNAME"))
+    for source, destination in hotplug:
+        args.append(f"--volume={source}:{destination}:ro,dev,noexec")
     for device in devices:
         args.append(f"--device={device}:{device}:rw")
-    if devices:
-        args.append(f"--env={DEVICE_ENV}={':'.join(map(str, devices))}")
+    visible_devices = [*devices, *(destination for _, destination in hotplug)]
+    if visible_devices:
+        args.append(f"--env={DEVICE_ENV}={':'.join(map(str, visible_devices))}")
     run_podman([*args, "--entrypoint=/usr/local/bin/tinyrig", f"localhost/{name}", "start",
                 "--inbox-host", "0.0.0.0", "--factory", str(project.factory_path), "--project", str(project.project_path)])
     for _ in range(50):

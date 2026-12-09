@@ -121,11 +121,13 @@ path = "3-2"
 ids = ["2e8a:000c"]
 ```
 
-Run `tinyrig container start` in the same folder. Regular TinyRig commands still work there. Set `TINYRIG_INBOX_PASSWORD` before starting to publish Inbox on host loopback. `tinyrig stop` stops the container and preserves the workspace and state. If a board changes USB modes, stop and start the container after the change so Podman maps the new device node.
+Run `tinyrig container start` in the same folder. Regular TinyRig commands still work there. Set `TINYRIG_INBOX_PASSWORD` before starting to publish Inbox on host loopback. `tinyrig stop` stops the container and preserves the workspace and state. With static USB mapping, restart the container after a board changes USB modes.
 
 The project and private state are the host directories mounted in the container. TinyRig still gives each Codex seat its configured file and network permissions. The Git status tool shows seats the branch, revision, and changes within their allowed directories. Seats with commit authority can use the existing scoped commit workflow, and the operator can push from the host checkout with their usual Git credentials. USB commands in `bench.toml` run inside the container against the devices you selected. The Linux service account needs permission to open those devices. If access is granted through a supplementary group, set `keep_groups = true` and use the `crun` runtime, for example `runtime = "/usr/bin/crun"` in `container.toml`.
 
 The Hardware Testing template's `bench_shell` capability lets the assignee run local USB commands in an active bench task. The device shell sees the mapped container devices, scratch and shared files, and runs without network access. The service account needs read/write access to the selected device nodes.
+
+For a device that changes USB mode, enable hotplug for the factory. On the host, run `sudo python3 scripts/tinyrig-usb-hotplug install NAME /path/to/container.toml ACCOUNT` using the unprivileged factory account as `ACCOUNT`. Add the printed `usb_hotplug` setting and restart the factory once. The root-owned udev rules keep that factory's selected USB and serial nodes current as devices reconnect. Standard USB tools use `/dev/bus/usb`, and the selected serial endpoints appear under `/dev/bench-serial`. Rerun setup after changing the selected ports or IDs.
 
 Run `tinyrig container start --manage-packages` under a host user service to let Environment manage system packages. A started Environment assignment can replace the managed list of Debian package names. TinyRig builds from the prepared base using its existing package sources, holds new turns while active work finishes, and restarts the factory with the same project and state. Environment receives the result and can read installed Debian versions in its package status tool before verifying the tools. The operator's base packages stay in `container.toml`.
 

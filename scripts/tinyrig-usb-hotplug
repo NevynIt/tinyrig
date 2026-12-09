@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+"""Install and refresh a factory's selected USB and serial nodes on Linux."""
+
+import argparse
+import fcntl
+import json
+import os
+import pwd
+import re
+import stat
+import subprocess
+import tomllib
+from pathlib import Path
+
+
+ROOT = Path("/dev/tinyrig")
+CONFIG = Path("/etc/tinyrig-usb")
+LOCKS = Path("/run/tinyrig-usb")
+HELPER = Path("/usr/local/libexec/tinyrig-usb-hotplug")
+SYSFS = Path("/sys/bus/usb/devices")
+TTY = Path("/sys/class/tty")
+
+
+def directory(path):
+    path.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if path.is_symlink() or path.stat().st_uid != 0 or path.stat().st_mode & 0o022:
+        raise ValueError(f"{path} must be a root-owned directory")
+
+
+def sync(name):
+    definition = json.loads((CONFIG / f"{name}.json").read_text())
+    directory(LOCKS)
+    with (LOCKS / name).open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        root = ROOT / name
+        directory(ROOT)
+        directory(root)
+        usb, serial = root / "usb", root / "serial"
+        directory(usb)
+        directory(serial)
+        selected = {}
+        for port in definition["ports"]:
+            device = SYSFS / port["path"]
+            try:
+                vendor, product, bus, address, number = (
+                    (device / field).read_text().strip()
+                    for field in ("idVendor", "idProduct", "busnum", "devnum", "dev")
+                )
+            except FileNotFoundError:
+                continue
+            if f"{vendor}:{product}" not in port["ids"]:
+                continue
+            selected[usb / f"{int(bus):03d}" / f"{int(address):03d}"] = number
+            if port["serial"]:
+                for tty in TTY.iterdir():
+                    if re.fullmatch(r"tty(?:ACM|USB)[0-9]+", tty.name) and tty.resolve().is_relative_to(device.resolve()):
+                        try:
+                            selected[serial / tty.name] = (tty / "dev").read_text().strip()
+                        except FileNotFoundError:
+                            pass
+        for path, number in selected.items():
+            directory(path.parent)
+            dev = os.makedev(*map(int, number.split(":")))
+            uid = definition["uid"]
+            if path.exists():
+                info = path.stat(follow_symlinks=False)
+                if stat.S_ISCHR(info.st_mode) and info.st_rdev == dev and info.st_uid == uid:
+                    continue
+            pending = path.with_name(f".{path.name}.new")
+            pending.unlink(missing_ok=True)
+            os.mknod(pending, stat.S_IFCHR | 0o600, dev)
+            os.chown(pending, uid, -1)
+            pending.replace(path)
+        for path in (*usb.glob("*/*"), *serial.iterdir()):
+            if path not in selected and not path.is_dir():
+                path.unlink(missing_ok=True)
+
+
+def install(name, source, owner):
+    with source.open("rb") as stream:
+        settings = tomllib.load(stream)
+    ports = []
+    for spec in settings.get("usb", {}).values():
+        path, ids, serial = spec["path"], spec["ids"], spec.get("serial", False)
+        if (re.fullmatch(r"[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*", path) is None
+                or not ids or any(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", value) is None for value in ids)
+                or type(serial) is not bool):
+            raise ValueError("Invalid USB physical port, ID, or serial setting")
+        ports.append({"path": path, "ids": ids, "serial": serial})
+    if not ports:
+        raise ValueError("Configure at least one USB port in container.toml")
+    uid = pwd.getpwnam(owner).pw_uid
+    if uid == 0:
+        raise ValueError("Use the unprivileged factory account")
+    directory(CONFIG)
+    HELPER.parent.mkdir(parents=True, exist_ok=True)
+    HELPER.write_bytes(Path(__file__).read_bytes())
+    HELPER.chmod(0o755)
+    (CONFIG / f"{name}.json").write_text(json.dumps({"uid": uid, "ports": ports}) + "\n")
+    with Path(f"/etc/udev/rules.d/99-tinyrig-usb-{name}.rules").open("w") as rules:
+        command = f'RUN+="{HELPER} sync {name}"'
+        for port in ports:
+            path = port["path"]
+            rules.write(f'ACTION=="add|change|remove", SUBSYSTEM=="usb", ENV{{DEVTYPE}}=="usb_device", KERNEL=="{path}", {command}\n')
+            if port["serial"]:
+                rules.write(f'ACTION=="add|change|remove", SUBSYSTEM=="tty", ENV{{DEVPATH}}=="*/{path}/{path}:*/*", {command}\n')
+    with Path(f"/etc/tmpfiles.d/tinyrig-usb-{name}.conf").open("w") as tmpfiles:
+        for path in (ROOT, ROOT / name, ROOT / name / "usb", ROOT / name / "serial"):
+            tmpfiles.write(f"d {path} 0755 root root -\n")
+    subprocess.run(["udevadm", "control", "--reload"], check=True)
+    sync(name)
+    print(f'usb_hotplug = "{ROOT / name}"')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    setup = actions.add_parser("install")
+    setup.add_argument("name")
+    setup.add_argument("container_toml", type=Path)
+    setup.add_argument("owner")
+    actions.add_parser("sync").add_argument("name")
+    args = parser.parse_args()
+    if os.geteuid() != 0 or re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", args.name) is None:
+        parser.error("Use a root operator and a lowercase factory name")
+    try:
+        if args.action == "install":
+            install(args.name, args.container_toml, args.owner)
+        else:
+            sync(args.name)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"USB hotplug: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

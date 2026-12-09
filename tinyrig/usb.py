@@ -14,6 +14,7 @@ from pathlib import Path
 
 SYSFS = Path("/sys/bus/usb/devices")
 USBFS = Path("/dev/bus/usb")
+HOTPLUG_SERIAL = Path("/dev/bench-serial")
 TTY_CLASS = Path("/sys/class/tty")
 CAPTURE_LIMIT = 32 * 1024
 
@@ -77,7 +78,8 @@ def open_port(port: Port):
         return None
     name = interfaces[0]
     major, minor = map(int, (TTY_CLASS / name / "dev").read_text().strip().split(":"))
-    fd = os.open(f"/dev/{name}", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    directory = HOTPLUG_SERIAL if HOTPLUG_SERIAL.is_dir() else Path("/dev")
+    fd = os.open(directory / name, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_NOFOLLOW)
     try:
         if os.fstat(fd).st_rdev != os.makedev(major, minor) or inventory(port)["tty"] != [name]:
             raise OSError("USB serial endpoint changed while opening")
