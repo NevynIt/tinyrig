@@ -148,6 +148,12 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
             await runtime.close()
         await runtime.open()
         try:
+            assert await runtime.connection_alive()
+            unknown = "00000000-0000-4000-8000-000000000000"
+            assert await runtime.thread_status(unknown) in {"notLoaded", "missing"}
+            assert await runtime.resume(manager, unknown) == "missing"
+            assert await runtime.thread_status(thread_id) in {"idle", "notLoaded"}
+            assert (await runtime.turn_receipt(thread_id, first))["status"] == "completed"
             assert await runtime.resume(manager, thread_id) in {"idle", "notLoaded"}
             await runtime.turn(manager, thread_id, "TinyRig resume probe", writable=False)
             result = await asyncio.wait_for(listeners["completed"].get(), 8)

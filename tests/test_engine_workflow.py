@@ -43,6 +43,15 @@ class FakeCodex:
         self.persisted.threads[thread] = seat.name
         return thread
 
+    async def connection_alive(self):
+        return True
+
+    async def thread_status(self, thread):
+        return "active" if any(item.thread == thread for item in self.active.values()) else "notLoaded"
+
+    async def turn_receipt(self, thread, turn):
+        return None
+
     async def resume(self, seat, thread):
         assert self.persisted.threads[thread] == seat.name
         self.resumed[seat.name] = thread
@@ -258,11 +267,15 @@ def test_restart_resumes_exact_thread_and_delivers_waiting_message(demo):
         resumed = FakeCodex(restarted, native.persisted)
         await restarted.open(resumed)
         try:
-            assert resumed.resumed == {"strategist": thread}
-            assert not resumed.started
+            assert not resumed.resumed and not resumed.started
             assert (await restarted.dispatch("objective.list", {}))[0]["id"] == prior["objective"]
             assert restarted.store.message(prior["id"])["state"] == "uncertain"
             await restarted.step()
+            await asyncio.sleep(0)
+            await restarted.step()
+            await asyncio.sleep(0)
+            await restarted.step()
+            assert resumed.resumed == {"strategist": thread}
             assert resumed.active["strategist"].thread == thread
             assert "A waiting question" in resumed.active["strategist"].text
             await resumed.complete("strategist", "A saved answer")

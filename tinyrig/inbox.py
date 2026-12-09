@@ -83,6 +83,8 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
     for key, singular, plural in (
         ("queued", "seat queued", "seats queued"),
         ("held_messages", "message on hold", "messages on hold"),
+        ("uncertain_messages", "delivery uncertain", "deliveries uncertain"),
+        ("recovering", "seat recovering", "seats recovering"),
         ("budget_waiting", "seat waiting on budget", "seats waiting on budget"),
         ("unavailable", "seat needs attention", "seats need attention"),
         ("open_tasks", "open task", "open tasks"),
@@ -94,7 +96,7 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
     return {"dots": "".join(dots), "details": "".join(details)}
 
 
-def _render_task_summary(tasks: list[dict], queues: list[dict]) -> str:
+def _render_task_summary(tasks: list[dict], queues: list[dict], issues: list[dict]) -> str:
     timestamp = datetime.now(UTC)
     parts = ['<article class="message task-summary" tabindex="-1">',
              f'<header><strong>TinyRig</strong><time datetime="{timestamp.isoformat()}">{timestamp:%H:%M:%S} UTC</time>'
@@ -139,6 +141,15 @@ def _render_task_summary(tasks: list[dict], queues: list[dict]) -> str:
             if queue["task_ids"]:
                 detail += " · " + ", ".join(queue["task_ids"])
             parts.append(f'<li><strong>{_session_link(queue["seat"])}</strong> · {escape(detail)}</li>')
+        parts.append("</ul>")
+    if issues:
+        parts.append("<h2>Deliveries needing attention</h2><ul>")
+        for issue in issues:
+            label = f'Message {issue["id"]} · {issue["seat"]}'
+            query = {"generation": issue["generation"]} if issue["generation"] else {}
+            status = "Codex blocked the turn" if issue["state"] == "blocked" else "Delivery uncertain"
+            task = f' · {escape(issue["task_id"])}' if issue["task_id"] else ""
+            parts.append(f'<li>{_session_link(issue["seat"], label, **query)} · {status}{task}</li>')
         parts.append("</ul>")
     parts.append("</div></article>")
     return "".join(parts)
@@ -350,7 +361,7 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     async def task_summary(_request: web.Request) -> web.Response:
         summary = await dispatch("inbox.task_summary", {}, "human")
         return web.Response(
-            text=_render_task_summary(summary["tasks"], summary["queues"]),
+            text=_render_task_summary(summary["tasks"], summary["queues"], summary.get("issues", [])),
             content_type="text/html",
         )
 
@@ -363,7 +374,7 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
         if seat is None:
             rows = await dispatch("seat.list", {}, "human")
             links = [f'<li>{_session_link(row["name"])} · {escape(row["state"])}</li>'
-                     for row in rows if row["thread"]]
+                     for row in rows if row["thread"] or row.get("generation")]
             content = f'<ul>{"".join(links)}</ul>' if links else "<p>No seats have started a session.</p>"
             return _session_page("Codex sessions", content)
         args: dict[str, Any] = {"seat": seat}

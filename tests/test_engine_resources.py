@@ -46,6 +46,15 @@ class Runtime:
             raise self.failure
         return f"{seat.name}-{generation}"
 
+    async def connection_alive(self):
+        return True
+
+    async def thread_status(self, thread):
+        return "notLoaded"
+
+    async def turn_receipt(self, thread, turn):
+        return None
+
     async def resume(self, seat, thread):
         self.resumes.append(thread)
         return "idle"
@@ -323,7 +332,7 @@ def test_pm_recovery_keeps_blocked_review_and_resumes_independent_coordination(t
                 await engine.dispatch("task.unpause", {"id": task})
             held = next(item for item in (await engine.dispatch("inbox.task_summary", {}))["queues"]
                         if item["seat"] == manager and item["task_ids"] == [task])
-            assert "blocked Project Manager" in held["reason"]
+            assert "blocked Codex turn" in held["reason"]
         finally:
             await engine.close()
 

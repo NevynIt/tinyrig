@@ -11,7 +11,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import bench, bench_shell, files, gitops, governor, operations, standing, usb, usb_trace
+from . import bench, bench_shell, files, gitops, governor, operations, sessions, standing, usb, usb_trace
 from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
@@ -24,8 +24,8 @@ POLL_LIMITS_SECONDS = 60
 TURN_PENDING = "starting"
 ADMIN = "human"
 
-MANAGER_DELIVERY_HOLD = "Held after a blocked Project Manager turn"
-MANAGER_TASK_HOLD = "Codex blocked the Project Manager's review. Evidence is preserved."
+DELIVERY_HOLD = "Held after a blocked Codex turn"
+TASK_HOLD = "Codex blocked a turn on this task. Evidence is preserved."
 
 
 def provider_blocked(error: str | None) -> bool:
@@ -56,6 +56,7 @@ class Engine:
         self.connected = False
         self.lock = asyncio.Lock()
         self.wake = asyncio.Event()
+        self.sessions = sessions.Sessions(self.now, self.wake)
         self.events = asyncio.Queue()
         self.next_limits = 0.0
         self.next_connect = 0.0
@@ -87,36 +88,52 @@ class Engine:
                 """, (task["id"],))
                 self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{task['id']}",))
 
-    def isolate_manager_turn(self, row, message):
+    def isolate_blocked_session(self, row, message):
         name, thread = row["name"], row["thread"]
         task = self.tasks.get_task(message["task_id"]) if message and message["task_id"] else None
         with self.db:
             if message:
                 self.db.execute("UPDATE messages SET state='blocked' WHERE id=?", (message["id"],))
+            if task and task["status"] not in TERMINAL and task["pause_reason"] is None:
+                self.tasks.set_pause("task.pause", {"id": message["task_id"], "reason": TASK_HOLD}, "tinyrig")
+            if task and task["owner"] == name and task["status"] in ACTIVE:
+                paused = self.tasks.get_task(message["task_id"])
+                self.tasks.change(
+                    paused, "tinyrig", "release-blocked-assignment", owner=None, status="backlog",
+                    event_details={"previous_owner": name, "previous_status": task["status"]},
+                )
+                self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{message['task_id']}",))
             # Retain queued context from the affected objective and messages without a scope.
             self.db.execute("""
                 UPDATE messages SET state='held', error=? WHERE recipient=? AND state='queued'
                 AND NOT EXISTS (
                     SELECT 1 FROM tasks WHERE printf('T%03d', seq)=messages.task_id AND objective_seq<>?
                 )
-            """, (MANAGER_DELIVERY_HOLD, name, task["objective_seq"] if task else None))
-            if task and task["status"] not in TERMINAL and task["pause_reason"] is None:
-                self.tasks.set_pause("task.pause", {"id": message["task_id"], "reason": MANAGER_TASK_HOLD}, "tinyrig")
+            """, (DELIVERY_HOLD, name, task["objective_seq"] if task else None))
             self.db.execute("""
-                UPDATE seats SET thread=NULL, state='not-started', active_turn=NULL, error=NULL,
+                UPDATE seats SET thread=NULL, state=CASE WHEN stopped THEN 'offline' ELSE 'idle' END,
+                    active_turn=NULL, error=NULL,
                     used_tokens=NULL, context_window=NULL WHERE name=?
             """, (name,))
             self.db.execute("UPDATE generations SET archive_error='Archive pending' WHERE thread=?", (thread,))
             self.db.execute("""
                 UPDATE rotations SET phase='failed', error=? WHERE seat=?
-            """, ("Project Manager session replaced after a blocked turn", name))
+            """, ("Session replaced after a blocked turn", name))
+        self.sessions.forget(thread)
         self.standing_seen.pop(thread, None)
 
-    def manager_held_tasks(self):
+    def isolate_recorded_block(self, row):
+        failure = self.db.execute("""
+            SELECT * FROM messages WHERE recipient=? AND thread=? AND state='failed' AND error=?
+            ORDER BY id DESC LIMIT 1
+        """, (row["name"], row["thread"], row["error"])).fetchone()
+        self.isolate_blocked_session(row, failure)
+
+    def held_tasks(self, seat=None):
         return {row["task_id"] for row in self.db.execute("""
-            SELECT DISTINCT task_id FROM messages WHERE recipient=? AND state IN ('held','blocked')
-            AND task_id IS NOT NULL
-        """, (self.project.manager_seat,))}
+            SELECT DISTINCT task_id FROM messages WHERE state IN ('held','blocked')
+            AND task_id IS NOT NULL AND (? IS NULL OR recipient=?)
+        """, (seat, seat))}
 
     def emit(self, method: str, payload: dict) -> None:
         self.events.put_nowait((method, payload))
@@ -141,27 +158,17 @@ class Engine:
                 UPDATE messages SET state='uncertain', error='Runtime stopped before reporting completion'
                 WHERE state IN ('dispatching', 'delivered')
             """)
-            self.db.execute("UPDATE seats SET active_turn=NULL")
+            self.db.execute("UPDATE seats SET active_turn=NULL WHERE active_turn=?", (TURN_PENDING,))
             self.db.execute("""
                 UPDATE rotations SET phase='failed', error='Runtime stopped during initialization or handover'
                 WHERE phase IN ('handover', 'successor')
             """)
-        manager = self.project.manager_seat
-        row = self.store.seat(manager)
-        if row["thread"] and not row["stopped"] and row["state"] == "error" and provider_blocked(row["error"]):
-            failure = self.db.execute("""
-                SELECT * FROM messages WHERE recipient=? AND thread=? AND state='failed' AND error=?
-                ORDER BY id DESC LIMIT 1
-            """, (manager, row["thread"], row["error"])).fetchone()
-            self.isolate_manager_turn(row, failure)
         for name in self.project.seats:
             row = self.store.seat(name)
-            if row["stopped"]:
-                continue
-            if row["thread"] and row["state"] != "error":
-                await self.resume(name)
-            elif name == manager and not row["thread"] and row["generation"]:
-                await self.start(name)
+            if provider_blocked(row["error"]) and row["thread"] and not row["active_turn"]:
+                self.isolate_recorded_block(row)
+            elif row["thread"] and not row["stopped"] and not row["active_turn"]:
+                self.set_state(name, "idle")
         for row in self.db.execute(
             "SELECT seat, thread FROM generations WHERE archived_at IS NULL AND archive_error IS NOT NULL"
         ).fetchall():
@@ -174,6 +181,7 @@ class Engine:
 
     async def close(self) -> None:
         try:
+            await self.sessions.reset()
             if self.runtime is not None:
                 await self.runtime.close()
         finally:
@@ -202,6 +210,14 @@ class Engine:
                         self.connected = False
                         LOG.warning("Codex connection could not be restored: %s", exc)
                 return
+            if self.sessions.connection_failed():
+                await self.disconnected()
+                return
+            for result in self.sessions.completed():
+                if result.transport_error:
+                    self.sessions.check_connection(self.runtime)
+                await self.apply_session_check(result)
+            self.check_active_threads()
             if self.now() >= self.next_limits:
                 await self.refresh_limits()
             self.check_watchdog()
@@ -210,11 +226,14 @@ class Engine:
     async def refresh_limits(self) -> None:
         self.next_limits = self.now() + POLL_LIMITS_SECONDS
         try:
-            limits = await self.runtime.limits()
-        except (CodexError, OSError) as exc:
+            async with asyncio.timeout(sessions.CHECK_TIMEOUT_SECONDS):
+                limits = await self.runtime.limits()
+        except (CodexError, OSError, TimeoutError) as exc:
             with self.db:
                 self.store.save_setting("allowance", {})
-                self.store.save_setting("allowance_error", str(exc))
+                self.store.save_setting("allowance_error", str(exc) or "Codex did not answer the allowance check")
+            if not isinstance(exc, CodexError) or exc.code is None:
+                self.sessions.check_connection(self.runtime)
         else:
             with self.db:
                 self.store.save_setting("allowance", governor.snapshot(limits, self.now()))
@@ -253,7 +272,7 @@ class Engine:
         seats = {name: self.seat_status(name) for name in self.project.seats}
         tasks = self.tasks.outstanding()
         assignments, attention = [], []
-        review_holds = self.manager_held_tasks()
+        review_holds = self.held_tasks()
         for task in tasks:
             if task["id"] in review_holds:
                 continue
@@ -268,7 +287,7 @@ class Engine:
             if waiting not in {"paused", "working"}:
                 attention.append(task["id"])
         manager = self.project.manager_seat
-        unavailable = seats[manager]["stopped"] or seats[manager]["state"] in {"error", "offline"}
+        unavailable = seats[manager]["stopped"] or seats[manager]["state"] in {"error", "offline", "recovering"}
         recipient = self.project.inbox_seat if unavailable else manager
         if unavailable:
             assignments = [
@@ -298,7 +317,7 @@ class Engine:
                         },
                         "seat_errors": [
                             {"seat": seat["name"], "state": seat["state"]}
-                            for seat in seats.values() if seat["state"] in {"error", "offline"}
+                            for seat in seats.values() if seat["state"] in {"error", "offline", "recovering"}
                         ],
                         "budget": self.budget()["reason"],
                     }), kind="watchdog")
@@ -329,6 +348,8 @@ class Engine:
         row["rotation"] = rotation["phase"] if rotation else None
         if rotation and rotation["error"]:
             row["rotation_error"] = rotation["error"]
+        row["thread_binding"] = ("bound" if self.sessions.ready(row["thread"]) else
+                                 "checking" if self.sessions.checking(row["thread"]) else "unbound")
         row["context_occupancy"] = None
         if row["context_window"] and row["used_tokens"] is not None:
             usage = row["used_tokens"] / row["context_window"]
@@ -347,22 +368,78 @@ class Engine:
             raise ValueError(f"Unknown declared seat: {name}")
         return self.store.seat(name)
 
+    def check_active_threads(self):
+        for row in self.db.execute("""
+            SELECT name, thread, active_turn FROM seats WHERE thread IS NOT NULL
+              AND active_turn IS NOT NULL AND active_turn<>?
+            UNION ALL
+            SELECT seat, successor, turn FROM rotations WHERE phase='successor' AND turn IS NOT NULL
+        """, (TURN_PENDING,)):
+            if row["name"] in self.project.seats:
+                self.sessions.schedule(self.runtime, self.project.seats[row["name"]], row["thread"], row["active_turn"])
+
+    async def apply_session_check(self, result):
+        row = self.db.execute("SELECT * FROM seats WHERE thread=?", (result.thread,)).fetchone()
+        if result.turn:
+            if result.status not in {"idle", "notLoaded", "missing", "systemError"}:
+                return
+            if row and row["active_turn"] == result.turn:
+                if result.receipt:
+                    await self.finish_turn(row, result.receipt)
+                else:
+                    with self.db:
+                        self.db.execute("""
+                            UPDATE messages SET state='uncertain', error=?
+                            WHERE thread=? AND turn=? AND state IN ('delivered', 'uncertain')
+                        """, (result.detail or "Codex has no terminal receipt for this turn", result.thread, result.turn))
+                        self.db.execute("UPDATE seats SET active_turn=NULL,state=? WHERE name=?",
+                                        ("offline" if row["stopped"] else "idle", row["name"]))
+                    self.sessions.turn_finished(result.thread, result.turn)
+                    self.sessions.forget(result.thread)
+                    self.answers.pop((result.thread, result.turn), None)
+                    self.explicit_replies.discard((result.thread, result.turn))
+            elif not row:
+                rotation = self.db.execute("""
+                    SELECT seat FROM rotations WHERE successor=? AND turn=? AND phase='successor'
+                """, (result.thread, result.turn)).fetchone()
+                if rotation:
+                    if result.receipt:
+                        await self.finish_rotation(rotation["seat"], self.store.rotation(rotation["seat"]), result.receipt)
+                    else:
+                        await self.fail_rotation(rotation["seat"], "Codex has no terminal receipt for the successor")
+            return
+        if not row or row["stopped"] or row["active_turn"]:
+            return
+        if result.status == "ready":
+            self.sessions.bind(result.thread)
+            self.set_state(row["name"], "idle")
+        elif result.status == "missing":
+            self.sessions.forget(result.thread)
+            self.standing_seen.pop(result.thread, None)
+            with self.db:
+                self.db.execute("""
+                    UPDATE seats SET thread=NULL,state='idle',error=NULL,used_tokens=NULL,context_window=NULL
+                    WHERE name=?
+                """, (row["name"],))
+                self.db.execute("UPDATE generations SET archived_at=?, archive_error=? WHERE thread=?",
+                                (self.now(), "Codex reports this thread missing", result.thread))
+                self.db.execute("""
+                    UPDATE rotations SET phase='failed', error=? WHERE seat=? AND phase='pending'
+                """, ("Codex reports the outgoing thread missing", row["name"]))
+        else:
+            detail = result.detail or ("Codex still reports an active turn" if result.status == "active"
+                                       else f"Codex thread status is {result.status}")
+            self.set_state(row["name"], "recovering", detail)
+
     async def resume(self, name: str) -> bool:
         row = self.seat(name)
-        if not self.connected or not row["thread"]:
+        if not self.connected or not row["thread"] or provider_blocked(row["error"]):
             return False
-        if row["active_turn"]:
+        if row["active_turn"] or self.sessions.ready(row["thread"]):
             return True
-        try:
-            status = await self.runtime.resume(self.project.seats[name], row["thread"])
-        except CodexError as exc:
-            self.set_state(name, "error", str(exc))
-            return False
-        if status == "active":
-            self.set_state(name, "error", "Native thread already has an active turn. Stop native use before resuming TinyRig.")
-            return False
-        self.set_state(name, "idle")
-        return True
+        result = await self.sessions.check(self.runtime, self.project.seats[name], row["thread"])
+        await self.apply_session_check(result)
+        return result.status == "ready"
 
     def set_state(self, name, state, error=None):
         with self.db:
@@ -370,6 +447,10 @@ class Engine:
 
     async def start(self, name: str) -> bool:
         row = self.seat(name)
+        if row["thread"] and provider_blocked(row["error"]):
+            self.isolate_recorded_block(row)
+            await self.archive(row["thread"])
+            row = self.seat(name)
         if row["thread"]:
             return await self.resume(name)
         if not self.connected:
@@ -377,10 +458,15 @@ class Engine:
             return False
         seat = self.project.seats[name]
         generation = row["generation"] + 1
+        if not self.sessions.may_start(name):
+            return False
         try:
-            thread = await self.runtime.start(seat, operations.native_tools(seat), generation)
-        except CodexError as exc:
-            self.set_state(name, "error", str(exc))
+            async with asyncio.timeout(sessions.CHECK_TIMEOUT_SECONDS):
+                thread = await sessions.start(self.runtime, seat, generation)
+        except (CodexError, TimeoutError) as exc:
+            self.set_state(name, "recovering", str(exc) or "Codex did not answer the session start")
+            if not isinstance(exc, CodexError) or exc.code is None:
+                self.sessions.check_connection(self.runtime)
             return False
         with self.db:
             self.db.execute(
@@ -391,7 +477,22 @@ class Engine:
                 "INSERT INTO generations (seat,generation,thread,started_at) VALUES (?,?,?,?)",
                 (name, generation, thread, self.now()),
             )
+        self.sessions.started(name, thread)
         return True
+
+    async def prepare_seat(self, row) -> bool:
+        if row["thread"] and provider_blocked(row["error"]):
+            self.isolate_recorded_block(row)
+            await self.archive(row["thread"])
+            return False
+        if not row["thread"]:
+            return await self.start(row["name"])
+        if self.sessions.ready(row["thread"]):
+            return True
+        if self.sessions.schedule(self.runtime, self.project.seats[row["name"]], row["thread"]):
+            if row["state"] != "recovering":
+                self.set_state(row["name"], "recovering", "Checking Codex thread before delivery")
+        return False
 
     async def activate(self, name: str):
         self.seat(name)
@@ -405,7 +506,7 @@ class Engine:
         rotation = self.store.rotation(name)
         if rotation and rotation["phase"] == "successor":
             raise ValueError("Successor initialization is in progress. Stop the seat after that turn.")
-        if row["active_turn"]:
+        if row["active_turn"] and self.connected:
             await self.runtime.interrupt(row["thread"], row["active_turn"])
         with self.db:
             self.db.execute("UPDATE seats SET stopped=1, state='offline' WHERE name=?", (name,))
@@ -435,16 +536,18 @@ class Engine:
         """).fetchone()[0]
 
     def delivery_wait(self, message, seat, budget, busy, held_tasks):
-        if message["state"] == "held" or (
-            seat["name"] == self.project.manager_seat and message["task_id"] in held_tasks
-        ):
-            return MANAGER_DELIVERY_HOLD
+        if message["state"] == "held" or message["task_id"] in held_tasks:
+            return DELIVERY_HOLD
         if self.held_assignment(message):
             return "Task is paused"
         if seat["stopped"]:
             return "Seat stopped by operator"
         if seat["state"] == "error":
             return "Seat in error"
+        if seat["state"] == "recovering":
+            return seat["error"] or "Checking Codex session"
+        if self.sessions.checking(seat["thread"]):
+            return "Checking Codex session"
         if not self.connected:
             return "Codex disconnected"
         if self.now() < self.package_drain_until:
@@ -472,7 +575,7 @@ class Engine:
             if busy >= budget["max_concurrent"]:
                 break
             row = self.store.seat(name)
-            if row["stopped"] or row["active_turn"] or row["state"] in {"error", "working"}:
+            if row["stopped"] or row["active_turn"]:
                 continue
             rotation = self.store.rotation(name)
             if rotation and rotation["phase"] in {"handover", "starting-successor", "successor"}:
@@ -480,10 +583,10 @@ class Engine:
                     busy += await self.start_successor(name, rotation)
                 continue
             if rotation and rotation["phase"] == "pending" and self.safe_to_rotate(name, rotation):
-                if not budget["admission_stopped"]:
+                if not budget["admission_stopped"] and await self.prepare_seat(row):
                     busy += await self.request_handover(name)
                 continue
-            held_tasks = self.manager_held_tasks() if name == manager else set()
+            held_tasks = self.held_tasks(name)
             queued = [row for row in self.store.queued(name)
                       if not self.held_assignment(row) and row["task_id"] not in held_tasks]
             queued.sort(key=lambda row: row["kind"] != "task-control")
@@ -495,7 +598,7 @@ class Engine:
                 elif row["state"] == "budget-paused":
                     self.set_state(name, "idle" if row["thread"] else "not-started")
                 continue
-            if not row["thread"] and not await self.start(name):
+            if not await self.prepare_seat(row):
                 continue
             busy += await self.delivery_turn(name, message)
 
@@ -558,20 +661,23 @@ class Engine:
                 self.db.execute("UPDATE seats SET active_turn=NULL WHERE name=?", (name,))
                 self.db.execute("UPDATE messages SET state=?, error=? WHERE id=?",
                                 ("failed" if exc.code is not None else "uncertain", str(exc), message_id))
+            self.sessions.forget(thread)
+            if exc.code is None:
+                self.sessions.check_connection(self.runtime)
             self.set_state(name, "error", str(exc))
+            if provider_blocked(str(exc)):
+                self.isolate_blocked_session(row, message)
+                await self.archive(thread)
+                return False
             if name == self.project.manager_seat:
                 self.wdog_due = self.now()
-                if provider_blocked(str(exc)):
-                    self.isolate_manager_turn(row, message)
-                    await self.start(name)
-                    await self.archive(thread)
-                    return False
             if message["kind"] == "handover":
                 await self.fail_rotation(name, str(exc))
             return False
         with self.db:
             self.db.execute("UPDATE seats SET active_turn=? WHERE name=?", (turn, name))
             self.db.execute("UPDATE messages SET state='delivered', turn=? WHERE id=?", (turn, message_id))
+        self.sessions.watch(thread, turn)
         self.standing_seen[thread] = authorizations
         return True
 
@@ -631,7 +737,7 @@ class Engine:
         seat = self.project.seats[name]
         generation = self.seat(name)["generation"] + 1
         try:
-            candidate = await self.runtime.start(seat, operations.native_tools(seat), generation)
+            candidate = await sessions.start(self.runtime, seat, generation)
             with self.db:
                 self.db.execute("UPDATE rotations SET phase='successor', successor=? WHERE seat=?",
                                 (candidate, name))
@@ -649,6 +755,7 @@ class Engine:
             return False
         with self.db:
             self.db.execute("UPDATE rotations SET turn=? WHERE seat=?", (turn, name))
+        self.sessions.watch(candidate, turn)
         return True
 
     async def fail_rotation(self, name, reason):
@@ -660,6 +767,7 @@ class Engine:
                 self.db.execute("UPDATE rotations SET successor=NULL, turn=NULL WHERE seat=?", (name,))
 
     async def finish_rotation(self, name, rotation, turn):
+        self.sessions.turn_finished(rotation["successor"], rotation["turn"])
         if turn.get("status") != "completed":
             await self.fail_rotation(name, "Successor initialization did not complete")
             return
@@ -675,10 +783,12 @@ class Engine:
             self.db.execute("UPDATE generations SET archive_error='Archive pending' WHERE thread=?",
                             (seat["thread"],))
             self.db.execute("DELETE FROM rotations WHERE seat=?", (name,))
+        self.sessions.bind(rotation["successor"])
         self.standing_seen.pop(seat["thread"], None)
         await self.archive(seat["thread"])
 
     async def archive(self, thread):
+        self.sessions.forget(thread)
         try:
             await self.runtime.archive(thread)
         except CodexError as exc:
@@ -733,8 +843,8 @@ class Engine:
             await self.finish_turn(row, event["turn"])
         elif method == "thread/status/changed":
             state = (event.get("status") or {}).get("type")
-            if state == "notLoaded" and not row["stopped"] and not row["active_turn"] and row["state"] == "idle":
-                self.set_state(name, "error", "Native thread unloaded. Resume the seat to reconnect.")
+            if state in {"notLoaded", "systemError"}:
+                self.sessions.forget(thread)
 
     def update_context(self, row, usage) -> None:
         reading = governor.occupancy(usage)
@@ -747,6 +857,7 @@ class Engine:
 
     async def finish_turn(self, row, turn):
         thread, turn_id, name = row["thread"], turn["id"], row["name"]
+        self.sessions.turn_finished(thread, turn_id)
         key = (thread, turn_id)
         answer = self.answers.pop(key, "")
         explicit = key in self.explicit_replies
@@ -760,7 +871,7 @@ class Engine:
                     answer = item.get("text", "")
                     break
         with self.db:
-            available = completed or (name == self.project.manager_seat and not provider_blocked(error))
+            available = completed or not provider_blocked(error)
             state = "offline" if row["stopped"] else "idle" if available else "error"
             self.db.execute("UPDATE seats SET active_turn=NULL,state=?,error=? WHERE name=?",
                             (state, None if available else error, name))
@@ -769,13 +880,12 @@ class Engine:
                                 ("processed" if completed else "failed", None if completed else error, message["id"]))
                 if completed and name == self.project.inbox_seat and message["sender"] == ADMIN and not explicit and answer.strip():
                     self.store.enqueue(name, ADMIN, answer)
+        if not completed and provider_blocked(error):
+            self.isolate_blocked_session(row, message)
+            await self.archive(thread)
+            return
         if not completed and name == self.project.manager_seat:
             self.wdog_due = self.now()
-            if not row["stopped"] and provider_blocked(error):
-                self.isolate_manager_turn(row, message)
-                await self.start(name)
-                await self.archive(thread)
-                return
         if message and message["kind"] == "handover":
             rotation = self.store.rotation(name)
             if completed and rotation and rotation["handover"]:
@@ -786,13 +896,15 @@ class Engine:
 
     async def disconnected(self):
         self.connected = False
+        await self.sessions.reset()
         self.next_connect = self.now() + 5
         self.answers.clear()
         self.explicit_replies.clear()
         with self.db:
             self.store.save_setting("allowance", {})
             self.db.execute("""
-                UPDATE seats SET state='offline', error='Codex App Server disconnected', active_turn=NULL
+                UPDATE seats SET state='offline', error='Codex App Server disconnected',
+                    active_turn=CASE WHEN active_turn='starting' THEN NULL ELSE active_turn END
                 WHERE thread IS NOT NULL AND stopped=0 AND state<>'error'
             """)
             self.db.execute("""
@@ -996,6 +1108,8 @@ class Engine:
             "open_tasks": open_tasks,
             "stalled_tasks": stalled_tasks,
             "held_messages": self.db.execute("SELECT COUNT(*) FROM messages WHERE state='held'").fetchone()[0],
+            "uncertain_messages": self.db.execute("SELECT COUNT(*) FROM messages WHERE state='uncertain'").fetchone()[0],
+            "recovering": sum(seat["state"] == "recovering" for seat in seats),
         }
 
     def inbox_task_summary(self):
@@ -1010,7 +1124,7 @@ class Engine:
             elif task["status"] == "started":
                 if owner.get("active_task") == task["id"]:
                     activity = "running"
-                elif owner.get("state") in {"error", "offline"}:
+                elif owner.get("state") in {"error", "offline", "recovering"}:
                     activity = "blocked"
                 else:
                     activity = "waiting"
@@ -1018,9 +1132,9 @@ class Engine:
 
         budget = self.budget()
         busy = self.occupied_turn_slots()
-        held_tasks = self.manager_held_tasks()
         groups = {}
         for name, seat in sorted(seats.items()):
+            held_tasks = self.held_tasks(name)
             messages = self.db.execute("""
                 SELECT * FROM messages WHERE recipient=? AND state IN ('queued','held') ORDER BY id
             """, (name,))
@@ -1033,7 +1147,13 @@ class Engine:
                 if message["task_id"]:
                     entry["task_ids"].add(message["task_id"])
         queues = [entry | {"task_ids": sorted(entry["task_ids"])} for entry in groups.values()]
-        return {"tasks": tasks, "queues": queues}
+        issues = [dict(row) for row in self.db.execute("""
+            SELECT messages.id, messages.recipient AS seat, messages.task_id,
+                   messages.state, generations.generation
+            FROM messages LEFT JOIN generations ON generations.thread=messages.thread
+            WHERE messages.state IN ('uncertain', 'blocked') ORDER BY messages.id DESC LIMIT 20
+        """) if row["seat"] in seats]
+        return {"tasks": tasks, "queues": queues} | ({"issues": issues} if issues else {})
 
     async def session_view(self, name, args):
         seat = self.seat_status(name)
@@ -1248,8 +1368,8 @@ class Engine:
                 raise ValueError("Assigned seats must be able to report progress")
         if op in {"task.accept", "task.reject", "task.unpause"}:
             blocked_review = self.db.execute("""
-                SELECT 1 FROM messages WHERE recipient=? AND state='blocked' AND task_id=? LIMIT 1
-            """, (self.project.manager_seat, args.get("id"))).fetchone()
+                SELECT 1 FROM messages WHERE state='blocked' AND task_id=? LIMIT 1
+            """, (args.get("id"),)).fetchone()
             if blocked_review:
                 raise ValueError("Codex blocked the review of this task. Its result remains on hold.")
         if op == "task.reject":
@@ -1312,7 +1432,7 @@ class Engine:
                 seat = self.seat_status(name)
                 budget = self.budget()
                 busy = self.occupied_turn_slots()
-                held_tasks = self.manager_held_tasks() if name == self.project.manager_seat else set()
+                held_tasks = self.held_tasks(name)
                 rows = self.db.execute(
                     "SELECT * FROM messages WHERE sender=? OR recipient=? ORDER BY id DESC LIMIT 100",
                     (name, name),
@@ -1326,7 +1446,10 @@ class Engine:
                 if message["state"] not in {"failed", "uncertain"} or message["kind"] == "handover":
                     raise ValueError("Only failed or uncertain regular messages can be retried")
                 recipient = self.seat(message["recipient"])
-                if recipient["state"] == "error" and not recipient["stopped"] and not await self.start(recipient["name"]):
+                if recipient["active_turn"] and message["turn"] == recipient["active_turn"]:
+                    raise ValueError("Wait for the current turn to finish before retrying this delivery")
+                if (not recipient["stopped"] and not recipient["active_turn"] and recipient["thread"]
+                        and not await self.resume(recipient["name"])):
                     raise ValueError("Resume the recipient's native thread before retrying this delivery")
                 with self.db:
                     self.db.execute("UPDATE messages SET state='queued',thread=NULL,turn=NULL,error=NULL WHERE id=?",

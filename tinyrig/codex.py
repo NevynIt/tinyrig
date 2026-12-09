@@ -38,6 +38,12 @@ class CodexError(RuntimeError):
         self.code = code
 
 
+def thread_missing(error: CodexError) -> bool:
+    return error.code is not None and any(text in str(error).casefold() for text in (
+        "thread not found", "no rollout found", "unknown thread", "no thread with id",
+    ))
+
+
 def visible_turn(turn: dict) -> dict:
     entries = []
     for item in turn.get("items") or []:
@@ -310,28 +316,58 @@ class CodexRuntime:
             LOG.warning("Could not name the native thread for %s: %s", seat.name, exc)
         return thread
 
-    async def read_turns(self, thread: str, cursor: str | None) -> dict:
-        params: dict[str, Any] = {"threadId": thread, "limit": 8, "sortDirection": "desc", "itemsView": "full"}
+    async def connection_alive(self) -> bool:
+        try:
+            await self._call("account/read", {"refreshToken": False})
+        except CodexError as exc:
+            return exc.code is not None
+        return True
+
+    async def thread_status(self, thread: str) -> str:
+        try:
+            response = await self._call("thread/read", {"threadId": thread, "includeTurns": False})
+        except CodexError as exc:
+            if thread_missing(exc):
+                return "missing"
+            if exc.code is not None and "thread not loaded:" in str(exc).casefold():
+                return "notLoaded"
+            raise
+        status = (response.get("thread", {}).get("status") or {}).get("type")
+        if not isinstance(status, str):
+            raise CodexError("Codex returned no thread status")
+        return status
+
+    async def turn_page(self, thread: str, cursor: str | None, limit: int) -> tuple[list[dict], str | None]:
+        params: dict[str, Any] = {"threadId": thread, "limit": limit, "sortDirection": "desc", "itemsView": "full"}
         if cursor is not None:
             params["cursor"] = cursor
         try:
             page = await self._call("thread/turns/list", params)
-            turns = page["data"]
-            older = page.get("nextCursor")
+            return page["data"], page.get("nextCursor")
         except CodexError as exc:
-            if exc.code != -32601 and "not support" not in str(exc).lower():
-                raise
-            if cursor is not None:
+            if cursor is not None or (exc.code != -32601 and "not support" not in str(exc).lower()):
                 raise
             history = await self._call("thread/read", {"threadId": thread, "includeTurns": True})
-            turns = list(reversed(history["thread"]["turns"][-8:]))
-            older = None
+            return list(reversed(history["thread"]["turns"][-limit:])), None
+
+    async def read_turns(self, thread: str, cursor: str | None) -> dict:
+        turns, older = await self.turn_page(thread, cursor, 8)
         return {"turns": [visible_turn(turn) for turn in turns], "next_cursor": older}
 
+    async def turn_receipt(self, thread: str, turn: str) -> dict | None:
+        turns, _ = await self.turn_page(thread, None, 4)
+        return next((entry for entry in turns if entry.get("id") == turn
+                     and entry.get("status") in {"completed", "failed", "interrupted"}), None)
+
     async def resume(self, seat: SeatSpec, thread: str) -> str:
-        response = await self._call("thread/resume", {
-            **self._thread_params(seat), "threadId": thread, "excludeTurns": True,
-        })
+        try:
+            response = await self._call("thread/resume", {
+                **self._thread_params(seat), "threadId": thread, "excludeTurns": True,
+            })
+        except CodexError as exc:
+            if thread_missing(exc):
+                return "missing"
+            raise
         if response["thread"]["id"] != thread:
             raise CodexError("Codex resumed a different thread")
         return self._bind(seat, response)["status"]["type"]
