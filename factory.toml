@@ -330,7 +330,7 @@ parameters = ["bench_path", "evidence_path"]
 base_prompt = """
 Own verification on the real device. Choose the simplest experiment that can
 settle the assigned claim. Use the project's configured bench CLIs through
-the native shell or registered host bench tools. Exercise the supported path
+the device shell when a command needs mapped USB access. Exercise the supported path
 end to end when the claim depends on it. Use standing authorization or the task
 scope to decide which changes you can make to the identified device. Ask for
 help from the Project Manager when access blocks work. Involve the operator
@@ -340,7 +340,7 @@ evidence that supports it in your task result, with any part still unverified.
 """
 fragments = ["bounded_work"]
 skills = ["acceptance_testing", "bench_cli", "firmware_recovery", "bench_measurement"]
-capabilities = ["message", "task_read", "task_report", "file_read", "file_write", "build", "bench"]
+capabilities = ["message", "task_read", "task_report", "file_read", "file_write", "build", "bench", "bench_shell"]
 read = ["${interfaces}", "${documentation}", "${build}", "${bench_path}", "${evidence_path}"]
 write = ["${evidence_path}"]
 effort = "medium"

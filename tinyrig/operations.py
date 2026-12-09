@@ -80,6 +80,8 @@ OPERATIONS = {
                       {"id": TEXT, "port": TEXT, "seconds": INT}, {}),
     "bench.run": ("bench", "Run a registered host command in your started task. Pass a project-relative shared_file if accepted, and a configured USB port to record serial output during the command.",
                   {"id": TEXT, "name": TEXT}, {"shared_file": TEXT, "port": TEXT}),
+    "bench.shell": ("bench_shell", "Run any local bench command against the USB, serial and MIDI devices mapped into the factory container. Use a started assignment and pass argv directly, or use /bin/sh -c. The working directory is your scratch folder. Shared evidence and toolchains are available.",
+                    {"id": TEXT, "argv": TEXTS}, {"timeout": INT}),
     "git.status": ("file_read", "Show the checked-out Git branch, commit and changed paths visible to your seat.",
                    {}, {}),
     "git.commit": ("git_commit", "Commit tracked files in your started task's scoped paths after explicit operator approval.",

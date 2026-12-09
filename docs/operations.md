@@ -125,6 +125,8 @@ Run `tinyrig container start` in the same folder. Regular TinyRig commands still
 
 The project and private state are the host directories mounted in the container. TinyRig still gives each Codex seat its configured file and network permissions. The Git status tool shows seats the branch, revision, and changes within their allowed directories. Seats with commit authority can use the existing scoped commit workflow, and the operator can push from the host checkout with their usual Git credentials. USB commands in `bench.toml` run inside the container against the devices you selected. The Linux service account needs permission to open those devices. If access is granted through a supplementary group, set `keep_groups = true` and use the `crun` runtime, for example `runtime = "/usr/bin/crun"` in `container.toml`.
 
+The Hardware Testing template's `bench_shell` capability lets the assignee run local USB commands in an active bench task. The device shell sees the mapped container devices, scratch and shared files, and runs without network access. The service account needs read/write access to the selected device nodes.
+
 Run `tinyrig container start --manage-packages` under a host user service to let Environment manage system packages. A started Environment assignment can replace the managed list of Debian package names. TinyRig builds from the prepared base using its existing package sources, holds new turns while active work finishes, and restarts the factory with the same project and state. Environment receives the result and can read installed Debian versions in its package status tool before verifying the tools. The operator's base packages stay in `container.toml`.
 
 ### Inspect every prompt layer

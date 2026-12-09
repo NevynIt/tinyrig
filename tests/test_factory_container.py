@@ -105,6 +105,8 @@ def test_factory_container_launch_mounts_only_project_state_and_selected_devices
     if midi_sequencer:
         device_args.append("--device=/dev/null:/dev/null:rw")
     assert [arg for arg in launches if arg.startswith("--device=")] == device_args
+    expected_nodes = "/dev/bus/usb/003/012:/dev/null" if midi_sequencer else "/dev/bus/usb/003/012"
+    assert f"--env=TINYRIG_BENCH_DEVICES={expected_nodes}" in launches
     assert "--publish=127.0.0.1:9876:8765" in launches
     assert "test-inbox-password" not in launches
     assert {"--read-only", "--cap-drop=ALL", f"--user={os.getuid()}:{os.getgid()}"} <= set(launches)

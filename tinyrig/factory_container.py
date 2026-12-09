@@ -14,6 +14,7 @@ from importlib.metadata import requires
 from pathlib import Path
 
 from . import config, gitops, server, usb
+from .bench_shell import DEVICE_ENV
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 
 DEFAULTS = '''\
@@ -191,6 +192,8 @@ def start(settings: dict, state: Path, project: config.Project, port: int, *, ma
         args.extend((f"--publish=127.0.0.1:{port}:8765", "--env=TINYRIG_INBOX_PASSWORD", "--env=TINYRIG_INBOX_USERNAME"))
     for device in devices:
         args.append(f"--device={device}:{device}:rw")
+    if devices:
+        args.append(f"--env={DEVICE_ENV}={':'.join(map(str, devices))}")
     run_podman([*args, "--entrypoint=/usr/local/bin/tinyrig", f"localhost/{name}", "start",
                 "--inbox-host", "0.0.0.0", "--factory", str(project.factory_path), "--project", str(project.project_path)])
     for _ in range(50):

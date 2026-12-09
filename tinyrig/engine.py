@@ -11,7 +11,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import bench, files, gitops, governor, operations, usb
+from . import bench, bench_shell, files, gitops, governor, operations, usb
 from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
@@ -673,7 +673,7 @@ class Engine:
                 "shared.read", "shared.list",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
-            if op not in {"bench.run", "bench.capture"}:
+            if op not in {"bench.run", "bench.capture", "bench.shell"}:
                 result = await self.handle(op, args, actor)
                 if op == "message.send" and args["recipient"] == ADMIN:
                     self.explicit_replies.add((thread, turn))
@@ -694,6 +694,9 @@ class Engine:
             if op == "bench.capture":
                 seconds = integer(args["seconds"], "capture seconds", 1, 60)
                 work = usb.capture(port, seconds)
+            elif op == "bench.shell":
+                details["argv"] = args["argv"]
+                work = bench_shell.run(self.state, actor, args["argv"], args.get("timeout", 30))
             else:
                 command = self.bench_command(args["name"])
                 if command.task is not None and command.task != args["id"]:
@@ -1057,6 +1060,8 @@ class Engine:
                 if "bench" in seat.capabilities:
                     result["bench_commands"] = {key: value.description for key, value in self.bench.commands.items()}
                     result["bench_usb_ports"] = list(self.bench.ports)
+                if "bench_shell" in seat.capabilities:
+                    result["bench_shell_devices"] = [str(path) for path in bench_shell.devices()]
                 return result
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)

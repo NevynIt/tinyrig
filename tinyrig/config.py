@@ -13,7 +13,7 @@ from typing import Any
 
 CAPABILITIES = frozenset({
     "message", "task_read", "task_report", "task_manage",
-    "file_read", "file_write", "build", "web_search", "git_commit", "bench", "environment_setup",
+    "file_read", "file_write", "build", "web_search", "git_commit", "bench", "bench_shell", "environment_setup",
 })
 PROTECTED = frozenset({".git", ".codex", ".agents", ".aws", ".tinyrig"})
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
@@ -162,6 +162,7 @@ class Project:
                 "read": [str(path) for path in seat.read],
                 "write": [str(path) for path in seat.write],
                 "shell": seat.shell,
+                "bench_shell": "bench_shell" in seat.capabilities,
                 "toolchains": ("write on assignment" if "environment_setup" in seat.capabilities else "read")
                 if seat.shell else None,
                 "shell_network": bool(seat.network_domains),
@@ -308,6 +309,8 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         raise ValueError(f"{label}: web_search expands its template permissions")
     if "environment_setup" in capabilities and ("build" not in capabilities or grants["write"]):
         raise ValueError(f"{label}: environment setup requires a shell and cannot own repository writes")
+    if "bench_shell" in capabilities and not {"build", "bench"} <= capabilities:
+        raise ValueError(f"{label}: the device shell requires build and bench capabilities")
     domains = tuple(dict.fromkeys(domain.lower() for domain in
                                   strings(instance.get("network_domains", []), f"{label}.network_domains")))
     if domains and "environment_setup" not in capabilities:
