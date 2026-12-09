@@ -152,7 +152,12 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
             await runtime.turn(manager, thread_id, "TinyRig resume probe", writable=False)
             result = await asyncio.wait_for(listeners["completed"].get(), 8)
             assert result["turn"]["status"] == "completed", result
+            view = await runtime.read_turns(thread_id, None)
+            assert all(turn["status"] == "completed" for turn in view["turns"])
+            assert any(entry["text"] == "TinyRig resume probe" for turn in view["turns"] for entry in turn["entries"])
             await runtime.archive(thread_id)
+            archive = await runtime.read_turns(thread_id, None)
+            assert archive["turns"] == view["turns"]
         finally:
             await runtime.close()
         assert calls == [(thread_id, "tinyrig_ping", {"value": "probe"}, turn_id)

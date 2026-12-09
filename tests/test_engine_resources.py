@@ -243,6 +243,43 @@ def test_package_restart_waits_for_active_work_and_holds_queued_turns(tmp_path):
     asyncio.run(verify())
 
 
+def test_inbox_distinguishes_paused_work_from_active_turns_and_seat_errors(tmp_path):
+    async def verify():
+        engine = Engine(project(), tmp_path / "visibility.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            task = await created_task(engine)
+            await engine.step()
+            _, formatter, turn, _, _ = runtime.turns[-1]
+            await engine.tool(formatter, "tinyrig_task_start", {"id": task}, turn)
+            running, = (await engine.dispatch("inbox.task_summary", {}))["tasks"]
+            assert running["activity"] == "running"
+            await runtime.complete(formatter, turn)
+            await engine.step()
+            waiting, = (await engine.dispatch("inbox.task_summary", {}))["tasks"]
+            assert waiting["activity"] == "waiting"
+            engine.set_state("formatter", "error", "Codex turn failed")
+            blocked, = (await engine.dispatch("inbox.task_summary", {}))["tasks"]
+            assert blocked["activity"] == "blocked"
+            await engine.dispatch("task.pause", {"id": task, "reason": "Wait for a checkpoint."})
+            queued = await engine.dispatch("message.send", {
+                "recipient": "formatter", "body": "Evidence is on the share.", "task_id": task,
+            })
+            summary = await engine.dispatch("inbox.task_summary", {})
+            paused, = summary["tasks"]
+            assert paused["activity"] == "paused" and paused["owner_state"] == "error"
+            assert summary["queues"] == [
+                {"seat": "formatter", "reason": "Seat in error", "count": 2, "task_ids": [task]},
+            ]
+            messages = await engine.dispatch("message.list", {"seat": "formatter"})
+            assert next(row for row in messages if row["id"] == queued["id"])["delivery_wait"] == "Seat in error"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
     async def verify():
         clock = Clock()

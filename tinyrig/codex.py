@@ -38,6 +38,33 @@ class CodexError(RuntimeError):
         self.code = code
 
 
+def visible_turn(turn: dict) -> dict:
+    entries = []
+    for item in turn.get("items") or []:
+        kind = item.get("type")
+        if kind == "userMessage":
+            text = "\n".join(part["text"] for part in item.get("content", [])
+                             if part.get("type") == "text" and isinstance(part.get("text"), str))
+            label = "Message to seat"
+        elif kind == "agentMessage":
+            text = item.get("text", "")
+            label = "Codex"
+        elif kind in {"dynamicToolCall", "mcpToolCall", "commandExecution", "fileChange", "webSearch"}:
+            label = item.get("tool") or {
+                "commandExecution": "Shell", "fileChange": "File change", "webSearch": "Web search",
+            }.get(kind, "Tool")
+            text = item.get("status") or "Recorded"
+            if type(item.get("exitCode")) is int:
+                text += f" · exit {item['exitCode']}"
+        else:
+            continue
+        if text:
+            entries.append({"label": label, "text": text if len(text) <= 4000 else text[:4000] + "…"})
+    error = turn.get("error")
+    return {"id": turn["id"], "status": turn["status"], "entries": entries[-40:],
+            "error": (error.get("message") or "")[:600] if isinstance(error, dict) else ""}
+
+
 def _profile(seat: SeatSpec, *, writable: bool) -> str:
     mode = "write" if writable else "read"
     return f"tinyrig-{mode}-{seat.name}"
@@ -282,6 +309,24 @@ class CodexRuntime:
         except CodexError as exc:
             LOG.warning("Could not name the native thread for %s: %s", seat.name, exc)
         return thread
+
+    async def read_turns(self, thread: str, cursor: str | None) -> dict:
+        params: dict[str, Any] = {"threadId": thread, "limit": 8, "sortDirection": "desc", "itemsView": "full"}
+        if cursor is not None:
+            params["cursor"] = cursor
+        try:
+            page = await self._call("thread/turns/list", params)
+            turns = page["data"]
+            older = page.get("nextCursor")
+        except CodexError as exc:
+            if exc.code != -32601 and "not support" not in str(exc).lower():
+                raise
+            if cursor is not None:
+                raise
+            history = await self._call("thread/read", {"threadId": thread, "includeTurns": True})
+            turns = list(reversed(history["thread"]["turns"][-8:]))
+            older = None
+        return {"turns": [visible_turn(turn) for turn in turns], "next_cursor": older}
 
     async def resume(self, seat: SeatSpec, thread: str) -> str:
         response = await self._call("thread/resume", {

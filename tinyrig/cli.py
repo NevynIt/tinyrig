@@ -110,6 +110,11 @@ def _resource_actions(commands) -> None:
     context = commands.add_parser("context", help="Inspect context and rotate conversations").add_subparsers(required=True)
     _action(context, "status", "context.status", "Show context and rotation status")
     _action(context, "history", "context.history", "Show earlier conversation generations").add_argument("seat")
+    session = _action(context, "session", "context.session", "Read a seat's Codex conversation")
+    session.add_argument("seat")
+    session.add_argument("--generation", type=int)
+    session.add_argument("--cursor", help="Load older turns using next_cursor")
+
     rotate = _action(context, "rotate", "context.rotate", "Request rotation at a safe boundary")
     rotate.add_argument("seat")
     rotate.add_argument("--checkpoint", action="store_true", help="Confirm a safe checkpoint for a stalled task")

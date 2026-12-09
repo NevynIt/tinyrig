@@ -174,7 +174,7 @@ The dots across the Inbox header show active seats. Click the dots or the line t
 
 Inbox follows your device’s light or dark appearance. Use the moon or sun in the header to change it. Your browser remembers the choice.
 
-Open the activity details and select **Tell me more** to see task owners, stall reasons, and queued messages. Select **Objectives** for the approved scope and task counts.
+Open the activity details and select **Tell me more** to see which tasks have a running turn, task holds, and why messages are waiting. Select **Objectives** for the approved scope and task counts. Open **Codex sessions** or click a seat name to read its current or archived session. The session view shows conversation messages and tool status and leaves the seat running through TinyRig.
 
 You can ask the Strategist how to use Inbox or the CLI. Its [built-in quick reference](../tinyrig/operator-guide.md) is available even when the project repository contains only project-specific documentation.
 
@@ -182,6 +182,7 @@ You can ask the Strategist how to use Inbox or the CLI. Its [built-in quick refe
 | Inspect dependency, owner and evidence | `tinyrig task list` and `tinyrig task show T001` |
 | Export recorded task events | `tinyrig task log` or `tinyrig task log T001 --format csv` |
 | Grant a local integration commit | `tinyrig task authorize-commit T001` |
+| Read a seat’s Codex session | `tinyrig context session SEAT` or `tinyrig context session SEAT --generation NUMBER` |
 | Check delivery and retry | `tinyrig message list SEAT` and `tinyrig message retry ID` after reviewing the prior attempt |
 | Pause or resume delivery to a seat | `tinyrig seat stop SEAT` or `tinyrig seat resume SEAT` |
 

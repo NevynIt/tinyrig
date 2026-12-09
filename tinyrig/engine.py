@@ -374,12 +374,41 @@ class Engine:
             return True
         return budget["discretionary"]
 
+    def occupied_turn_slots(self) -> int:
+        return self.db.execute("""
+            SELECT (SELECT COUNT(*) FROM seats WHERE active_turn IS NOT NULL)
+                 + (SELECT COUNT(*) FROM rotations WHERE phase='successor')
+        """).fetchone()[0]
+
+    def delivery_wait(self, message, seat, budget, busy):
+        if self.held_assignment(message):
+            return "Task is paused"
+        if seat["stopped"]:
+            return "Seat stopped by operator"
+        if seat["state"] == "error":
+            return "Seat in error"
+        if not self.connected:
+            return "Codex disconnected"
+        if self.now() < self.package_drain_until:
+            return "Waiting for factory restart"
+        phase = seat["rotation"]
+        if phase in {"handover", "starting-successor", "successor"} or (
+            phase == "pending" and self.safe_to_rotate(seat["name"], self.store.rotation(seat["name"]))
+        ):
+            return "Seat handover in progress"
+        if seat["active_turn"]:
+            return "Seat is handling another turn"
+        if not self.allowed_delivery(message, seat["name"], budget):
+            return "Budget · " + budget["reason"]
+        if busy >= budget["max_concurrent"]:
+            return "All turn slots are in use"
+        return "Ready for delivery"
+
     async def deliver(self) -> None:
         if self.now() < self.package_drain_until:
             return
         budget = self.budget()
-        busy = self.db.execute("SELECT COUNT(*) FROM seats WHERE active_turn IS NOT NULL").fetchone()[0]
-        busy += self.db.execute("SELECT COUNT(*) FROM rotations WHERE phase='successor'").fetchone()[0]
+        busy = self.occupied_turn_slots()
         manager = self.project.manager_seat
         for name in (manager, *(seat for seat in self.project.seats if seat != manager)):
             if busy >= budget["max_concurrent"]:
@@ -898,19 +927,63 @@ class Engine:
         }
 
     def inbox_task_summary(self):
-        queued = self.db.execute("""
-            SELECT seats.name, seats.state, COUNT(*) AS count,
-                   GROUP_CONCAT(DISTINCT messages.task_id) AS task_ids
-            FROM seats JOIN messages ON messages.recipient=seats.name
-            WHERE messages.state='queued'
-            GROUP BY seats.name, seats.state ORDER BY seats.name
-        """)
-        queues = [
-            {"seat": row["name"], "count": row["count"], "waiting_on_budget": row["state"] == "budget-paused",
-             "task_ids": sorted(row["task_ids"].split(",")) if row["task_ids"] else []}
-            for row in queued if row["name"] in self.project.seats
-        ]
-        return {"tasks": self.tasks.outstanding(), "queues": queues}
+        seats = {name: self.seat_status(name) for name in self.project.seats}
+        tasks = self.tasks.outstanding()
+        for task in tasks:
+            owner = seats.get(task["owner"], {})
+            task["owner_state"] = owner.get("state")
+            activity = task["status"]
+            if task["paused"]:
+                activity = "paused"
+            elif task["status"] == "started":
+                if owner.get("active_task") == task["id"]:
+                    activity = "running"
+                elif owner.get("state") in {"error", "offline"}:
+                    activity = "blocked"
+                else:
+                    activity = "waiting"
+            task["activity"] = activity
+
+        budget = self.budget()
+        busy = self.occupied_turn_slots()
+        groups = {}
+        for name, seat in sorted(seats.items()):
+            for message in self.store.queued(name):
+                reason = self.delivery_wait(message, seat, budget, busy)
+                entry = groups.setdefault((name, reason), {
+                    "seat": name, "count": 0, "reason": reason, "task_ids": set(),
+                })
+                entry["count"] += 1
+                if message["task_id"]:
+                    entry["task_ids"].add(message["task_id"])
+        queues = [entry | {"task_ids": sorted(entry["task_ids"])} for entry in groups.values()]
+        return {"tasks": tasks, "queues": queues}
+
+    async def session_view(self, name, args):
+        seat = self.seat_status(name)
+        generations = [row["generation"] for row in self.store.history(name)]
+        generation = args.get("generation", seat["generation"])
+        if not generations:
+            raise ValueError(f"{name} has no Codex session yet")
+        generation = integer(generation, "Session generation", 1, (1 << 31) - 1)
+        if generation not in generations:
+            raise ValueError(f"No session generation {generation} for {name}")
+        thread = self.db.execute(
+            "SELECT thread FROM generations WHERE seat=? AND generation=?", (name, generation),
+        ).fetchone()["thread"]
+        cursor = args.get("cursor")
+        if cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 1024):
+            raise ValueError("Invalid session cursor")
+        view = {"seat": name, "thread": thread, "generation": generation, "generations": generations,
+                "state": seat["state"] if thread == seat["thread"] else "archived",
+                "turns": [], "next_cursor": None}
+        try:
+            if not self.connected:
+                raise CodexError("Codex is disconnected")
+            view.update(await self.runtime.read_turns(thread, cursor))
+        except CodexError as exc:
+            view["unavailable"] = str(exc)
+        return view
 
     def inbox_objectives(self):
         rows = self.db.execute("""
@@ -1154,11 +1227,15 @@ class Engine:
             case "standing.set" | "standing.source":
                 return self.standing_authorizations(op, args, actor)
             case "message.list":
-                self.seat(name)
-                return [dict(row) for row in self.db.execute(
+                seat = self.seat_status(name)
+                budget = self.budget()
+                busy = self.occupied_turn_slots()
+                rows = self.db.execute(
                     "SELECT * FROM messages WHERE sender=? OR recipient=? ORDER BY id DESC LIMIT 100",
                     (name, name),
-                )]
+                )
+                return [dict(row) | {"delivery_wait": self.delivery_wait(row, seat, budget, busy)}
+                        if row["state"] == "queued" and row["recipient"] == name else dict(row) for row in rows]
             case "message.retry":
                 message = self.store.message(args.get("id"))
                 if message["state"] not in {"failed", "uncertain"} or message["kind"] == "handover":
@@ -1181,6 +1258,10 @@ class Engine:
             case "context.history":
                 self.seat(name)
                 return self.store.history(name)
+            case "context.session":
+                if actor != ADMIN:
+                    raise ValueError("Only the operator can view Codex sessions")
+                return await self.session_view(name, args)
             case "context.rotate":
                 return self.request_rotation(name, boolean(args.get("checkpoint", False), "checkpoint"))
             case "context.handover":

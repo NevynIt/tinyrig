@@ -9,6 +9,7 @@ from html import escape
 from importlib.resources import files
 from textwrap import shorten
 from typing import Any
+from urllib.parse import urlencode
 
 from aiohttp import web
 from markdown_it import MarkdownIt
@@ -52,6 +53,11 @@ def _render_history(messages: list[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
+def _session_link(seat: str, label: str | None = None, **query) -> str:
+    href = "session?" + urlencode({"seat": seat, **query})
+    return f'<a href="{escape(href)}">{escape(label or seat)}</a>'
+
+
 def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
     dots = []
     details = []
@@ -63,12 +69,12 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
         "hardware_evidence": "hardware",
     }
     for seat in activity["working_details"]:
-        name = escape(seat["name"].replace("_", " ").replace("-", " ").title())
+        name = seat["name"].replace("_", " ").replace("-", " ").title()
         color = colors.get(seat["template"], "other")
         dot = f'<i class="seat-dot {color}" aria-hidden="true"></i>'
         dots.append(dot)
         task = f'{escape(seat["task_id"])} · {escape(seat["title"])}' if seat["task_id"] else "Working"
-        details.append(f"<li>{dot}<div><strong>{name}</strong><span>{task}</span></div></li>")
+        details.append(f"<li>{dot}<div><strong>{_session_link(seat['name'], name)}</strong><span>{task}</span></div></li>")
     if not activity["connected"]:
         details.append("<li>Codex disconnected</li>")
     elif not dots:
@@ -88,45 +94,50 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
 
 
 def _render_task_summary(tasks: list[dict], queues: list[dict]) -> str:
+    timestamp = datetime.now(UTC)
     parts = ['<article class="message task-summary" tabindex="-1">',
-             '<header><strong>TinyRig</strong></header><div class="markdown">']
+             f'<header><strong>TinyRig</strong><time datetime="{timestamp.isoformat()}">{timestamp:%H:%M:%S} UTC</time>'
+             '</header><div class="markdown">']
     if not tasks:
         parts.append("<p>No open tasks.</p>")
     for heading, statuses in (
-        ("In progress", ("started",)),
+        ("Running now", ("running",)),
+        ("Paused tasks", ("paused",)),
+        ("Waiting for a turn", ("waiting",)),
+        ("Seat unavailable", ("blocked",)),
         ("Queued tasks", ("assigned", "backlog")),
         ("Stalled tasks", ("stalled",)),
         ("Awaiting review", ("submitted",)),
     ):
-        group = [task for task in tasks if task["status"] in statuses]
+        group = [task for task in tasks if task["activity"] in statuses]
         if not group:
             continue
         parts.append(f"<h2>{heading}</h2><ul>")
         for task in group:
             owner = task["owner"]
-            is_stalled = task["status"] == "stalled"
-            seat = owner or ("Backlog" if task["status"] == "backlog" else "")
-            if is_stalled:
-                seat = f"Stalled at {owner}" if owner else "Stalled seat unknown"
             parts.append(f'<li><strong>{escape(task["id"])}</strong> · {escape(task["title"])}')
-            if seat:
-                parts.append(f' <span>· {escape(seat)}</span>')
+            if owner:
+                parts.append(f" · {_session_link(owner)}")
+                if task["owner_state"] == "error":
+                    parts.append(" · Seat in error")
+            if task["activity"] == "waiting" and task["owner_state"] == "working":
+                parts.append(" · Seat working on another turn")
+            if task["status"] == "backlog" and not owner:
+                parts.append(" · Backlog")
+            reason = task.get("pause_reason") if task["activity"] == "paused" else task.get("reason")
+            if reason:
+                parts.append(f'<span class="task-reason">{escape(reason)}</span>')
             description = shorten(task["description"], width=180, placeholder="…")
-            parts.append(f'<span class="task-description">{escape(description)}</span>')
-            if is_stalled and task["reason"]:
-                parts.append(f'<span class="task-reason">{escape(task["reason"])}</span>')
-            parts.append("</li>")
+            parts.append(f'<span class="task-description">{escape(description)}</span></li>')
         parts.append("</ul>")
     if queues:
         parts.append("<h2>Queued messages by seat</h2><ul>")
         for queue in queues:
             count = queue["count"]
-            detail = f"{count} {'message' if count == 1 else 'messages'}"
-            if queue["waiting_on_budget"]:
-                detail += " · Waiting on budget"
+            detail = f"{count} {'message' if count == 1 else 'messages'} · {queue['reason']}"
             if queue["task_ids"]:
                 detail += " · " + ", ".join(queue["task_ids"])
-            parts.append(f'<li><strong>{escape(queue["seat"])}</strong> · {escape(detail)}</li>')
+            parts.append(f'<li><strong>{_session_link(queue["seat"])}</strong> · {escape(detail)}</li>')
         parts.append("</ul>")
     parts.append("</div></article>")
     return "".join(parts)
@@ -177,6 +188,7 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
           <a data-snapshot="task-summary" href="task-summary">Tell me more</a>
           <a data-snapshot="objective-summary" href="objectives">Objectives</a>
           <a href="standing">Standing authorizations</a>
+          <a href="session">Codex sessions</a>
         </div>
       </details>
       <details id="budget">
@@ -230,6 +242,52 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
   </main>
 </body>
 </html>"""
+
+
+def _session_page(title: str, content: str) -> web.Response:
+    return web.Response(text=f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{escape(title)} · TinyRig</title>
+  <script src="inbox-theme.js"></script>
+  <link rel="stylesheet" href="inbox.css">
+</head>
+<body>
+  <main>
+    <header class="top"><h1>{escape(title)}</h1><a href="./">Back to Inbox</a></header>
+    <section class="history">{content}</section>
+  </main>
+</body>
+</html>""", content_type="text/html")
+
+
+def _render_session(view: dict) -> str:
+    name = view["seat"]
+    parts = ['<nav aria-label="Seat sessions"><a href="session">All seats</a>']
+    for generation in reversed(view["generations"]):
+        label = f"Generation {generation}"
+        current = generation == view["generation"]
+        link = f'<strong aria-current="page">{label}</strong>' if current else _session_link(name, label, generation=generation)
+        parts.append(" · " + link)
+    parts.append(f'</nav><p>{escape(view["state"])} · <code>{escape(view["thread"])}</code></p>')
+    if view.get("unavailable"):
+        parts.append(f'<p role="status">{escape(view["unavailable"])}</p>')
+    elif not view["turns"]:
+        parts.append("<p>No recorded turns.</p>")
+    for turn in view["turns"]:
+        parts.append(f'<article class="message"><header><strong>{escape(turn["status"].capitalize())}</strong></header>')
+        if turn["error"]:
+            parts.append(f'<p>{escape(turn["error"])}</p>')
+        for entry in turn["entries"]:
+            parts.append(f'<p><strong>{escape(entry["label"])}</strong></p>'
+                         f'<div class="task-reason">{escape(entry["text"])}</div>')
+        parts.append("</article>")
+    if view["next_cursor"]:
+        previous = _session_link(name, "Older turns", generation=view["generation"], cursor=view["next_cursor"])
+        parts.append(f"<p>{previous}</p>")
+    return "".join(parts)
 
 
 def _same_origin(request: web.Request) -> bool:
@@ -298,6 +356,25 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     async def objectives(_request: web.Request) -> web.Response:
         approved = await dispatch("inbox.objectives", {}, "human")
         return web.Response(text=_render_objectives(approved), content_type="text/html")
+
+    async def session(request: web.Request) -> web.Response:
+        seat = request.query.get("seat")
+        if seat is None:
+            rows = await dispatch("seat.list", {}, "human")
+            links = [f'<li>{_session_link(row["name"])} · {escape(row["state"])}</li>'
+                     for row in rows if row["thread"]]
+            content = f'<ul>{"".join(links)}</ul>' if links else "<p>No seats have started a session.</p>"
+            return _session_page("Codex sessions", content)
+        args: dict[str, Any] = {"seat": seat}
+        try:
+            if "generation" in request.query:
+                args["generation"] = int(request.query["generation"])
+            if "cursor" in request.query:
+                args["cursor"] = request.query["cursor"]
+            view = await dispatch("context.session", args, "human")
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        return _session_page(f"Codex session · {seat}", _render_session(view))
 
     def standing_page(body: str, max_bytes: int, error: str = "") -> web.Response:
         alert = f'<p role="alert">{escape(error)}</p>' if error else ""
@@ -407,6 +484,7 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     app.router.add_get("/activity", activity)
     app.router.add_get("/task-summary", task_summary)
     app.router.add_get("/objectives", objectives)
+    app.router.add_get("/session", session)
     app.router.add_get("/standing", standing)
     app.router.add_post("/standing", save_standing)
     app.router.add_get("/budget", budget)

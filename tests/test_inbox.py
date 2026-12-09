@@ -166,9 +166,17 @@ def test_task_summary_is_a_read_only_system_message():
             {"id": "T005", "title": "Review startup", "owner": "reviewer", "status": "submitted",
              "description": "Check the startup time against the baseline."},
         ]
+        for task in tasks:
+            task["activity"] = "running" if task["status"] == "started" else task["status"]
+            task["owner_state"] = "working" if task["activity"] == "running" else None
+        tasks.append({
+            "id": "T059", "title": "Check the restart", "owner": "builder", "status": "started",
+            "activity": "paused", "owner_state": "error", "pause_reason": "Hold until reviewed.",
+            "description": "Reproduce without a controller.",
+        })
         queues = [
-            {"seat": "testing", "count": 3, "task_ids": ["T003"], "waiting_on_budget": False},
-            {"seat": "builder", "count": 1, "task_ids": [], "waiting_on_budget": True},
+            {"seat": "testing", "count": 3, "task_ids": ["T003"], "reason": "Seat is handling another turn"},
+            {"seat": "builder", "count": 1, "task_ids": [], "reason": "Seat in error"},
         ]
 
         async def dispatch(operation, details, actor):
@@ -184,13 +192,13 @@ def test_task_summary_is_a_read_only_system_message():
             assert all(text in body for text in (
                 "Queued tasks", "T001", "Check USB", "Backlog", "T002", "Recheck LEDs", "builder",
                 "Check enumeration after reconnecting.", "Verify brightness with the new firmware.",
-                "Stalled tasks", "T003", "Test &lt;buttons&gt;", "Stalled at testing", "Waiting for kit &amp; cable",
-                "Check short &amp; long presses.", "In progress", "T004", "firmware", "Save settings on reset.",
+                "Stalled tasks", "T003", "Test &lt;buttons&gt;", "Waiting for kit &amp; cable",
+                "Check short &amp; long presses.", "Running now", "T004", "firmware", "Save settings on reset.",
                 "Awaiting review", "T005", "reviewer", "Check the startup time against the baseline.",
-                "Queued messages by seat", "<strong>testing</strong> · 3 messages · T003",
-                "<strong>builder</strong> · 1 message · Waiting on budget",
+                "Queued messages by seat", "3 messages · Seat is handling another turn · T003",
+                "1 message · Seat in error", 'href="session?seat=builder"', "Paused tasks", "Hold until reviewed.",
             ))
-            assert body.count('class="task-description"') == 5
+            assert body.count('class="task-description"') == 6
             assert "…" in body and "Long ending." not in body
             tasks.clear()
             response = await client.get("/task-summary", headers=AUTH)
@@ -302,5 +310,35 @@ def test_inbox_standing_authorizations_editor(tmp_path):
                 assert (await engine.dispatch("standing.show", {}))["body"] == "Use <test> & log."
         finally:
             await engine.close()
+
+    asyncio.run(verify())
+
+def test_inbox_opens_read_only_paged_codex_sessions():
+    async def verify():
+        async def dispatch(operation, details, actor):
+            assert actor == "human"
+            if operation == "seat.list":
+                return [{"name": "builder", "state": "error", "thread": "t2"}]
+            assert operation == "context.session"
+            assert details["seat"] == "builder"
+            generation = details.get("generation", 2)
+            return {
+                "seat": "builder", "thread": f"t{generation}", "generation": generation, "generations": [1, 2],
+                "state": "error" if generation == 2 else "archived",
+                "next_cursor": "older&cursor" if "cursor" not in details else None,
+                "turns": [{"id": "turn-1", "status": "failed", "error": "Provider error",
+                           "entries": [{"label": "Codex", "text": "<script>unsafe</script>"}]}],
+            }
+
+        async with TestClient(TestServer(create_inbox("Demo", PASSWORD, dispatch))) as client:
+            assert (await client.get("/session?seat=builder")).status == 401
+            index = await (await client.get("/session", headers=AUTH)).text()
+            assert 'href="session?seat=builder"' in index
+            page = await (await client.get("/session?seat=builder", headers=AUTH)).text()
+            assert "Provider error" in page and "&lt;script&gt;unsafe&lt;/script&gt;" in page
+            assert 'cursor=older%26cursor' in page and "Generation 1" in page
+            archive = await (await client.get("/session?seat=builder&generation=1", headers=AUTH)).text()
+            assert "archived" in archive
+            assert (await client.post("/session?seat=builder", headers=AUTH)).status == 405
 
     asyncio.run(verify())

@@ -99,7 +99,7 @@ def test_inbox_objective_to_verified_results(demo):
             assert (await engine.dispatch("inbox.activity", {}))["queued"] == 1
             assert await engine.dispatch("inbox.task_summary", {}) == {
                 "tasks": [],
-                "queues": [{"seat": "strategist", "count": 1, "waiting_on_budget": False, "task_ids": []}],
+                "queues": [{"seat": "strategist", "count": 1, "reason": "Ready for delivery", "task_ids": []}],
             }
             await engine.step()
             assert list(native.active) == ["strategist"]
@@ -151,7 +151,7 @@ def test_inbox_objective_to_verified_results(demo):
             summary = await engine.dispatch("inbox.task_summary", {})
             assert {task["id"] for task in summary["tasks"]} == {normalizer_id, formatter_id}
             assert summary["queues"] == [
-                {"seat": "normalizer", "count": 1, "waiting_on_budget": False, "task_ids": [normalizer_id]}
+                {"seat": "normalizer", "count": 1, "reason": "Ready for delivery", "task_ids": [normalizer_id]}
             ]
             progress, = await engine.dispatch("inbox.objectives", {})
             assert progress["counts"]["queued"] == 2
