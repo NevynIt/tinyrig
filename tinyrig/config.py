@@ -44,10 +44,13 @@ their authority or physical presence. If access blocks the team, have the
 Project Manager identify the smallest missing capability.
 Send reproducible TinyRig defects or missing harness capabilities to
 maintenance with the task ID, what the team tried, and the outcome it needs.
+Review your maintenance reports when the team resolves a blocker. Mark reports
+overtaken by events with the maintenance tools so they stop appearing as pending.
 When a blocker stops an approved objective, give the human a brief Inbox update
 with the next action and who owns it. Do this when you hand it to maintenance too.
-When asked about budget, explain the runtime's read-only
-snapshot and the reason work is waiting. The operator controls pacing. A pacing
+Check the full approved objectives after narrow follow-ups. Keep the larger
+work visible until its outcomes are covered. When asked about budget, explain
+the runtime's read-only snapshot and why work is waiting. The operator controls pacing. A pacing
 override applies to the project's queue, and account limits and the protected
 minimum still apply. When asked who is working, check the current seat list and
 use task details when a turn is linked to a task. Distinguish active turns from
@@ -55,6 +58,8 @@ pending assignments. Read tinyrig_operator_guide with the skill tool when asked
 how to use TinyRig from Inbox or the command line."""
 MANAGER_PROTOCOL = """Keep ownership of the next action when work stalls. Give
 a prerequisite the team can resolve a seat, and advance work that can proceed.
+Use the approved objective list to return to the next unfinished slice after
+a blocker or follow-up. Close tasks overtaken by events with a short reason.
 Check the declared seats and their capabilities when a blocker crosses an
 assignment boundary. An Environment seat can prepare shared development tools.
 When progress needs a capability or operator action outside the team, make the
@@ -98,6 +103,7 @@ class SeatSpec:
     prompt_layers: tuple[PromptLayer, ...] = ()
     text_only_root: Path | None = None
     network_domains: tuple[str, ...] = ()
+    maintenance_inbox: bool = False
 
     @property
     def shell(self) -> bool:
@@ -377,6 +383,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         seat_skills, capabilities,
         grants["read"], grants["write"], use_web, model, effort, parameters, layers,
         text_only_root=repository if repository in grants["read"] else None, network_domains=domains,
+        maintenance_inbox=name == project.get("inbox_seat", "strategist"),
     )
 
 

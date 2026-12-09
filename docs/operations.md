@@ -149,7 +149,11 @@ The same factory can serve a different project by changing the bindings and spec
 
 The Strategist can send a TinyRig defect or missing capability to `maintenance` using the regular message tool and the relevant task ID. A maintainer can read the durable project mailbox with `tinyrig maintenance list` and reply with `tinyrig maintenance reply REPORT_ID "message"`. The reply goes straight to the Strategist's seat. This mailbox is available through TinyRig's control socket.
 
+The Strategist can list reports and mark a pending one overtaken by events through the maintenance tools. Operators can use `tinyrig maintenance obe REPORT_ID --reason "reason"`. The report and reason stay in the mailbox history while the activity panel stops showing it as pending.
+
 ## Assign and verify work
+
+The Project Manager or operator can mark a task overtaken by events with the task tool or `tinyrig task obe TASK --reason "reason"`. The task leaves the active backlog and keeps its history. Dependencies still require their own completed work. Seats can recover the full approved scope from the objective list after finishing a narrower task.
 
 The Project Manager or operator can run `tinyrig task close-failed TASK --reason "…"` to close an unsuccessful attempt and release its seat. The task retains its original owner, most recent submitted evidence, and decision history. Dependencies on the failed task stay unsatisfied.
 

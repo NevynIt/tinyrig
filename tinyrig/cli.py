@@ -86,6 +86,7 @@ def _task_actions(commands) -> None:
         ("accept", "Accept submitted work"),
         ("reject", "Return submitted work for rework"),
         ("close-failed", "Close an unsuccessful task and release its assignment"),
+        ("obe", "Mark a task overtaken by events and keep its evidence"),
         ("pause", "Pause a task at a safe checkpoint"),
         ("unpause", "Lift the pause on a task"),
         ("authorize-commit", "Authorize one scoped local commit for a task"),
@@ -101,7 +102,7 @@ def _task_actions(commands) -> None:
                 task.add_argument("reason")
             case "submit":
                 task.add_argument("--evidence", required=True)
-            case "reject" | "close-failed" | "pause":
+            case "reject" | "close-failed" | "obe" | "pause":
                 task.add_argument("--reason", required=True)
 
 
@@ -174,6 +175,9 @@ def _parser() -> argparse.ArgumentParser:
     _action(messages, "retry", "message.retry", "Retry a failed or uncertain message").add_argument("id", type=int)
     maintenance = commands.add_parser("maintenance", help="Read and reply to harness reports").add_subparsers(required=True)
     _action(maintenance, "list", "maintenance.list", "List harness reports and replies")
+    obsolete = _action(maintenance, "obe", "maintenance.obe", "Mark a pending report overtaken by events")
+    obsolete.add_argument("id", type=int, metavar="REPORT_ID")
+    obsolete.add_argument("--reason", required=True)
     reply = _action(maintenance, "reply", "maintenance.reply", "Reply to the Strategist about a harness report")
     reply.add_argument("id", type=int)
     reply.add_argument("body")

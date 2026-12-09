@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS task_history (
 """
 
 ACTIVE = ("assigned", "started", "stalled")
-TERMINAL = ("completed", "failed")
+TERMINAL = ("completed", "failed", "obsolete")
 STATES = ("backlog", *ACTIVE, "submitted", *TERMINAL)
 REPORTS = {
     "task.start": ("assigned", "started"),
@@ -161,6 +161,8 @@ class TaskBoard:
                     return self.review(op, args, actor)
                 case "task.close-failed":
                     return self.close_failed(args, actor)
+                case "task.obe":
+                    return self.mark_obsolete(args, actor)
                 case "task.pause" | "task.unpause":
                     return self.set_pause(op, args, actor)
                 case _:
@@ -193,7 +195,7 @@ class TaskBoard:
 
     def outstanding(self) -> list[dict]:
         rows = self.db.execute(
-            "SELECT * FROM tasks WHERE status NOT IN (?, ?) ORDER BY priority DESC, seq", TERMINAL,
+            "SELECT * FROM tasks WHERE status NOT IN (?, ?, ?) ORDER BY priority DESC, seq", TERMINAL,
         )
         return [self.task(row) for row in rows]
 
@@ -362,6 +364,23 @@ class TaskBoard:
         )
         self.enqueue(actor, row["owner"], f"{task['id']} was closed as failed.\n\n{reason}",
                      task_id=task["id"], kind="result")
+        return task
+
+    def mark_obsolete(self, args: dict, actor: str) -> dict:
+        row = self.get_task(args.get("id"))
+        if row["status"] == "obsolete":
+            return self.task(row)
+        if row["status"] in TERMINAL:
+            raise ValueError("This task already has a recorded outcome")
+        reason = required_text(args, "reason")
+        task = self.change(
+            row, actor, "obe", status="obsolete", reason=reason, pause_reason=None,
+            event_details={"previous_status": row["status"], "previous_reason": row["reason"],
+                           "previous_pause_reason": row["pause_reason"]},
+        )
+        if row["owner"] is not None:
+            self.enqueue(actor, row["owner"], f"{task['id']} was marked OBE.\n\n{reason}",
+                         task_id=task["id"], kind="task-control")
         return task
 
     def set_pause(self, op: str, args: dict, actor: str) -> dict:

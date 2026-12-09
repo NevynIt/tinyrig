@@ -17,6 +17,9 @@ OPERATIONS = {
                                  {"id": TEXT, "packages": TEXTS}, {}),
     "message.send": ("message", "Send a message to a seat. The Strategist can also address human or maintenance. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
+    "maintenance.list": ("message", "Read the factory's maintenance reports and replies, including reports marked overtaken by events.", {}, {}),
+    "maintenance.obe": ("message", "Mark a pending maintenance report as overtaken by events. Keep its original message and record why it no longer needs a response.",
+                        {"id": INT, "reason": TEXT}, {}),
     "seat.list": ("message", "List declared seats, their capabilities, and their current activity and linked tasks.",
                   {}, {}),
     "objective.list": ("task_read", "List the human's explicitly approved objective IDs and scope.",
@@ -38,6 +41,8 @@ OPERATIONS = {
                     {"id": TEXT, "reason": TEXT}, {}),
     "task.close-failed": ("task_manage", "Close unsuccessful work permanently, preserve its evidence and owner history, and release the assignment slot.",
                           {"id": TEXT, "reason": TEXT}, {}),
+    "task.obe": ("task_manage", "Close work overtaken by events with a reason. Keep its history and evidence. This does not satisfy dependent tasks.",
+                 {"id": TEXT, "reason": TEXT}, {}),
     "task.pause": ("task_manage", "Pause an individual task and notify its owner to stop at a safe checkpoint.",
                    {"id": TEXT, "reason": TEXT}, {}),
     "task.unpause": ("task_manage", "Lift a task pause. Any recorded blocker still needs resolution.",
@@ -95,6 +100,8 @@ NATIVE_OPERATIONS = {"tinyrig_" + op.replace(".", "_").replace("-", "_"): op for
 
 def can_call(seat: SeatSpec, op: str) -> bool:
     if op not in OPERATIONS or (op == "skill.read" and not seat.skills):
+        return False
+    if op.startswith("maintenance.") and not seat.maintenance_inbox:
         return False
     capability = OPERATIONS[op][0]
     return capability is None or capability in seat.capabilities

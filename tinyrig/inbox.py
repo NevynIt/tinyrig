@@ -149,11 +149,11 @@ def _render_objectives(objectives: list[dict]) -> str:
     if not objectives:
         parts.append("<p>No approved objectives.</p>")
     stages = {"queued": "queued", "started": "in progress", "stalled": "stalled",
-              "submitted": "in review", "completed": "done"}
+              "submitted": "in review", "completed": "done", "obsolete": "OBE"}
     for objective in objectives:
         timestamp = datetime.fromtimestamp(objective["created_at"], UTC)
         counts = objective["counts"]
-        progress = " · ".join(f"{counts[key]} {label}" for key, label in stages.items() if counts[key])
+        progress = " · ".join(f"{counts[key]} {label}" for key, label in stages.items() if counts.get(key))
         scope = shorten(objective["body"], width=180, placeholder="…")
         parts.append(
             f'<section><header><strong>{escape(objective["id"])}</strong>'

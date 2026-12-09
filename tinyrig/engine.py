@@ -770,6 +770,8 @@ class Engine:
         report = self.store.message(message_id)
         if report["recipient"] != MAINTENANCE:
             raise ValueError("Choose a maintenance report")
+        if report["state"] == "obsolete":
+            raise ValueError("This maintenance report was marked OBE")
         body = self.message_body(args.get("body"))
         with self.db:
             self.db.execute("UPDATE messages SET state='processed' WHERE id=?", (message_id,))
@@ -777,6 +779,22 @@ class Engine:
                 MAINTENANCE, self.project.inbox_seat, f"Maintenance report {message_id}\n\n{body}",
                 task_id=report["task_id"],
             )
+
+    def maintenance_obe(self, args):
+        message_id = integer(args.get("id"), "maintenance report ID", 1, (1 << 63) - 1)
+        report = self.store.message(message_id)
+        if report["recipient"] != MAINTENANCE:
+            raise ValueError("Choose a maintenance report")
+        if report["state"] == "obsolete":
+            return report
+        if report["state"] != "queued":
+            raise ValueError("Only a pending maintenance report can be marked OBE")
+        reason = self.message_body(args.get("reason"))
+        with self.db:
+            return dict(self.db.execute(
+                "UPDATE messages SET state='obsolete', error=? WHERE id=? RETURNING *",
+                (reason, message_id),
+            ).fetchone())
 
     @staticmethod
     def message_body(body):
@@ -820,7 +838,7 @@ class Engine:
         ]
         open_tasks, stalled_tasks = self.db.execute("""
             SELECT COUNT(*), COUNT(CASE WHEN status='stalled' THEN 1 END)
-            FROM tasks WHERE status NOT IN ('completed', 'failed')
+            FROM tasks WHERE status NOT IN ('completed', 'failed', 'obsolete')
         """).fetchone()
         maintenance_waiting = self.db.execute("""
             SELECT COUNT(*) FROM messages WHERE recipient=? AND state='queued'
@@ -872,12 +890,17 @@ class Engine:
                 COUNT(CASE WHEN t.status='started' THEN 1 END) AS started,
                 COUNT(CASE WHEN t.status='stalled' THEN 1 END) AS stalled,
                 COUNT(CASE WHEN t.status='submitted' THEN 1 END) AS submitted,
-                COUNT(CASE WHEN t.status='completed' THEN 1 END) AS completed
+                COUNT(CASE WHEN t.status='completed' THEN 1 END) AS completed,
+                COUNT(CASE WHEN t.status='obsolete' THEN 1 END) AS obsolete
             FROM objectives o LEFT JOIN tasks t ON t.objective_seq=o.seq
             GROUP BY o.seq ORDER BY o.seq DESC
         """)
-        stages = ("queued", "started", "stalled", "submitted", "completed")
-        return [self.tasks.objective(row) | {"counts": {stage: row[stage] for stage in stages}} for row in rows]
+        stages = ("queued", "started", "stalled", "submitted", "completed", "obsolete")
+        return [
+            self.tasks.objective(row) | {"counts": {stage: row[stage] for stage in stages
+                                                   if stage != "obsolete" or row[stage]}}
+            for row in rows
+        ]
 
     def scoped_write(self, seat, args):
         path = files.file_path(self.project, seat, args["path"], write=True)
@@ -894,18 +917,21 @@ class Engine:
         if rotation and rotation["phase"] != "failed":
             raise ValueError(f"{name} is waiting for a context rotation")
 
-    def close_failed_task(self, args, actor):
+    def close_task(self, op, args, actor):
         task = self.tasks.get_task(args["id"])
+        if op == "task.obe" and task["status"] == "obsolete":
+            return self.tasks.handle(op, args, actor)
         owner = self.store.seat(task["owner"])
         if owner and owner["active_turn"]:
             raise ValueError(f"Wait for {task['owner']}'s current turn to finish before closing {args['id']}")
         with self.db:
             self.db.execute("BEGIN")
-            closed = self.tasks.handle("task.close-failed", args, actor)
+            closed = self.tasks.handle(op, args, actor)
+            reason = "Task marked OBE" if op == "task.obe" else "Task closed as failed"
             self.db.execute("""
-                UPDATE messages SET state='cancelled', error='Task closed as failed'
+                UPDATE messages SET state='cancelled', error=?
                 WHERE task_id=? AND kind='assignment' AND state IN ('queued', 'failed', 'uncertain')
-            """, (args["id"],))
+            """, (reason, args["id"]))
             self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{args['id']}",))
             return closed
 
@@ -1034,8 +1060,8 @@ class Engine:
                     self.store.enqueue("tinyrig", record["seat"], body, task_id=record["task"], kind="task-control")
             self.package_drain_until = 0
             return {"finished": True}
-        if op == "task.close-failed":
-            return self.close_failed_task(args, actor)
+        if op in {"task.close-failed", "task.obe"}:
+            return self.close_task(op, args, actor)
         if op == "task.assign":
             self.assign_gate(name)
             if "task_report" not in self.project.seats[name].capabilities:
@@ -1079,12 +1105,18 @@ class Engine:
             case "message.send":
                 return self.send(actor, args)
             case "maintenance.list":
+                if actor not in {ADMIN, self.project.inbox_seat}:
+                    raise ValueError("Only the Strategist or operator can read maintenance reports")
                 return [dict(row) for row in self.db.execute(
                     "SELECT * FROM messages WHERE recipient=? OR sender=? ORDER BY id DESC LIMIT 100",
                     (MAINTENANCE, MAINTENANCE),
                 )]
             case "maintenance.reply":
                 return self.maintenance_reply(args)
+            case "maintenance.obe":
+                if actor not in {ADMIN, self.project.inbox_seat}:
+                    raise ValueError("Only the Strategist or operator can mark a maintenance report OBE")
+                return self.maintenance_obe(args)
             case "message.list":
                 self.seat(name)
                 return [dict(row) for row in self.db.execute(
