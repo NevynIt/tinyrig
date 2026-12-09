@@ -173,22 +173,22 @@ def _parser() -> argparse.ArgumentParser:
     messages = commands.add_parser("message", help="Inspect or retry delivery").add_subparsers(required=True)
     _action(messages, "list", "message.list", "Show recent messages for a seat").add_argument("seat")
     _action(messages, "retry", "message.retry", "Retry a failed or uncertain message").add_argument("id", type=int)
-    maintenance = commands.add_parser("maintenance", help="Send harness updates and manage reports").add_subparsers(required=True)
+    standing = commands.add_parser("standing", help="Read or edit standing authorizations").add_subparsers(required=True)
+    _action(standing, "show", "standing.show", "Show the current project authorizations")
+    _action(standing, "set", "standing.set", "Replace the operator authorization file").add_argument("body")
+
+    maintenance = commands.add_parser("maintenance", help="Send harness updates or read the archive").add_subparsers(required=True)
     update = _action(maintenance, "send", "maintenance.send", "Send an Inbox update as Maintenance")
     update.add_argument("body")
     update.add_argument("--task", dest="task_id", help="Related task ID")
-    _action(maintenance, "list", "maintenance.list", "List harness reports and replies")
-    obsolete = _action(maintenance, "obe", "maintenance.obe", "Mark a pending report overtaken by events")
-    obsolete.add_argument("id", type=int, metavar="REPORT_ID")
-    obsolete.add_argument("--reason", required=True)
-    reply = _action(maintenance, "reply", "maintenance.reply", "Reply to the Strategist about a harness report")
-    reply.add_argument("id", type=int)
-    reply.add_argument("body")
+    _action(maintenance, "list", "maintenance.list", "List archived harness reports and updates")
     return parser
 
 
 def print_result(options, result) -> None:
-    if options.operation == "prompt.inspect" and options.format == "raw":
+    if options.operation == "standing.show":
+        print(result["body"])
+    elif options.operation == "prompt.inspect" and options.format == "raw":
         sys.stdout.write(result[0]["base_prompt"])
     elif options.operation == "prompt.inspect" and options.format == "layers":
         for seat in result:

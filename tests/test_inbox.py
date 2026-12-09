@@ -67,7 +67,6 @@ def test_authenticated_inbox_exchanges_messages_with_router():
                         {"name": "usb_host", "template": "implementer", "task_id": "T012", "title": "Check USB reconnect"},
                     ],
                     "budget_waiting": 1, "unavailable": 0, "open_tasks": 2, "stalled_tasks": 1,
-                    "maintenance_waiting": 1,
                 }
             if operation in {"budget.status", "budget.dial"}:
                 return {"speed_position": details.get("speed", 50), "reason": "stopped by operator",
@@ -92,6 +91,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert "Project &amp; partner" in page
             assert 'href="task-summary">Tell me more</a>' in page
             assert 'href="objectives">Objectives</a>' in page
+            assert 'href="standing">Standing authorizations</a>' in page
             assert 'id="theme"' in page and 'src="inbox-theme.js"' in page
             assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
             assert calls == [("inbox.history", {}, "human"), ("inbox.activity", {}, "human")]
@@ -102,7 +102,6 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert activity["dots"].count("seat-dot") == 2
             assert "T012 · Check USB reconnect" in activity["details"]
             assert "1 seat waiting on budget" in activity["details"] and "1 task stalled" in activity["details"]
-            assert "1 report awaiting maintenance" in activity["details"]
             assert (await client.get("/inbox.css", headers=AUTH)).content_type == "text/css"
             assert (await client.get("/inbox.js", headers=AUTH)).content_type == "text/javascript"
             assert (await client.get("/inbox-theme.js", headers=AUTH)).content_type == "text/javascript"
@@ -174,9 +173,7 @@ def test_task_summary_is_a_read_only_system_message():
 
         async def dispatch(operation, details, actor):
             assert (operation, details, actor) == ("inbox.task_summary", {}, "human")
-            return {"tasks": tasks, "queues": queues, "maintenance": [
-                {"id": 17, "task_id": "T003", "body": "The kit & cable are unavailable."},
-            ]}
+            return {"tasks": tasks, "queues": queues}
 
         async with TestClient(TestServer(create_inbox("Demo", PASSWORD, dispatch))) as client:
             assert (await client.get("/task-summary")).status == 401
@@ -192,7 +189,6 @@ def test_task_summary_is_a_read_only_system_message():
                 "Awaiting review", "T005", "reviewer", "Check the startup time against the baseline.",
                 "Queued messages by seat", "<strong>testing</strong> · 3 messages · T003",
                 "<strong>builder</strong> · 1 message · Waiting on budget",
-                "Awaiting maintenance", "Report 17 · T003", "The kit &amp; cable are unavailable.",
             ))
             assert body.count('class="task-description"') == 5
             assert "…" in body and "Long ending." not in body
@@ -282,5 +278,29 @@ def test_inbox_requires_password_and_accepts_https_on_local_proxy():
                 },
             )
             assert response.status == 204
+
+    asyncio.run(verify())
+
+def test_inbox_standing_authorizations_editor(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "example"
+    shutil.copytree(root / "examples/two-modules", repo)
+    project = config.load(root / "factory.toml", repo / "project.toml")
+
+    async def verify():
+        engine = Engine(project, tmp_path / "project.db")
+        try:
+            async with TestClient(TestServer(create_inbox(project.name, PASSWORD, engine.dispatch))) as client:
+                assert (await client.get("/standing")).status == 401
+                assert (await client.post("/standing", data={"body": "Untrusted"}, headers=AUTH)).status == 403
+                origin = {"Origin": str(client.make_url("/").origin())}
+                response = await client.post("/standing", data={"body": "Use <test> & log."}, headers=AUTH | origin)
+                assert response.status == 200 and str(response.url).endswith("/standing")
+                assert "Use &lt;test&gt; &amp; log." in await response.text()
+                response = await client.post("/standing", data={"body": "é" * 1025}, headers=AUTH | origin)
+                assert response.status == 400 and "2048 bytes" in await response.text()
+                assert (await engine.dispatch("standing.show", {}))["body"] == "Use <test> & log."
+        finally:
+            await engine.close()
 
     asyncio.run(verify())

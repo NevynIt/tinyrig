@@ -6,6 +6,8 @@ Send questions and feedback with the approval checkbox clear. To approve a defin
 
 The dots across the header show active seats. Click the dots or the line for seat names, linked tasks, queued work, budget waits, and stalled tasks. The allowance ring opens two dials. **Stop** on the outer dial holds all new turns. **Use now** uses headroom above the reset target and remains subject to account limits and the configured floor. The inner dial sets how much to keep at reset. Messages and activity update while Inbox is visible. **Refresh** checks immediately. If it is unclear whether an approval went through, check the history for the same scope before resending. Closing Inbox leaves the service running.
 
+Open **Standing authorizations** in the activity menu to view or edit the short list of decisions that apply within approved objectives. The Strategist keeps it current with excerpts from your Inbox decisions and reads it before asking you to decide.
+
 For a human-operated check, get the exact candidate, procedure and pass condition. Report what actually happened and give the task ID if you have it. Leave approval unchecked when supplying evidence for existing work.
 
 ## Command line

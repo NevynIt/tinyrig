@@ -265,8 +265,7 @@ def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
                 "criteria": "Return evidence.",
             })
             await engine.dispatch("task.pause", {"id": paused["id"], "reason": "Wait for direction."})
-            with engine.db:
-                report = engine.store.enqueue("strategist", "maintenance", "Task cannot be assigned.", task_id=waiting["id"])
+            await engine.dispatch("standing.set", {"body": "Use the shared examples."})
             clock.now += 1801
             await engine.step()
             assert [entry[0] for entry in runtime.turns] == ["formatter", "project_manager"]
@@ -275,8 +274,7 @@ def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
             assert paused["id"] not in payload["needs_attention"]
             assert payload["assignments_by_seat"]["formatter"] == [task]
             assert payload["assignment_limit"] == 1
-            assert payload["open_maintenance_reports"] == [{"id": report["id"], "task_id": waiting["id"],
-                                                            "waiting_seconds": 1801}]
+            assert "Use the shared examples." in runtime.turns[-1][3]
             by_id = {entry["id"]: entry for entry in payload["assignments"]}
             assert by_id[waiting["id"]]["waiting_for"] == "dependencies"
             assert by_id[paused["id"]]["waiting_for"] == "paused"
@@ -292,6 +290,33 @@ def test_watchdog_wakes_only_manager_and_coalesces(tmp_path):
             _, formatter, resumed_turn, _, _ = runtime.turns[-1]
             result = await engine.tool(formatter, "tinyrig_task_start", {"id": task}, resumed_turn)
             assert result["status"] == "started"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_watchdog_routes_status_to_strategist_when_manager_is_unavailable(tmp_path):
+    async def verify():
+        clock = Clock()
+        engine = Engine(project(), tmp_path / "project.db", clock)
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            task = await created_task(engine)
+            await engine.dispatch("seat.stop", {"seat": "project_manager"})
+            await engine.dispatch("standing.set", {"body": "Use the shared examples for this objective."})
+            clock.now += 1801
+            await engine.step()
+            update = next(turn[3] for turn in runtime.turns if turn[0] == "strategist")
+            assert "Project Manager is unavailable" in update and "Use the shared examples" in update
+            payload = json.loads(update.splitlines()[-1])
+            assert payload["needs_attention"] == [task]
+            assert payload["assignments"] == [{
+                "id": task, "status": "assigned", "owner": "formatter",
+                "paused": False, "waiting_for": "owner turn",
+            }]
+            assert (await engine.dispatch("task.show", {"id": task}))["owner"] == "formatter"
         finally:
             await engine.close()
 

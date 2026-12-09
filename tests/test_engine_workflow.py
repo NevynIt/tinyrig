@@ -100,7 +100,6 @@ def test_inbox_objective_to_verified_results(demo):
             assert await engine.dispatch("inbox.task_summary", {}) == {
                 "tasks": [],
                 "queues": [{"seat": "strategist", "count": 1, "waiting_on_budget": False, "task_ids": []}],
-                "maintenance": [],
             }
             await engine.step()
             assert list(native.active) == ["strategist"]
@@ -116,11 +115,6 @@ def test_inbox_objective_to_verified_results(demo):
             assert roster["integrator"]["template"] == "integrator"
             assert "git_commit" in roster["integrator"]["capabilities"]
             assert "tinyrig_file_write" not in native.started["strategist"]
-            report = await native.call("strategist", "message.send", recipient="maintenance", body="A tool is missing.")
-            assert (await engine.dispatch("inbox.activity", {}))["maintenance_waiting"] == 1
-            assert (await engine.dispatch("inbox.task_summary", {}))["maintenance"] == [
-                {"id": report["id"], "task_id": None, "body": "A tool is missing."},
-            ]
             await native.complete("strategist", "Please explicitly approve the desired output.")
             assert not native.active
 

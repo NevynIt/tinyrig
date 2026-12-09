@@ -15,15 +15,16 @@ OPERATIONS = {
     "environment.packages.status": ("environment_setup", "Read the factory's managed package list and last rebuild result.", {}, {}),
     "environment.packages.set": ("environment_setup", "Replace the managed package list for the factory image. Use a started assignment. TinyRig builds it and restarts after active work finishes.",
                                  {"id": TEXT, "packages": TEXTS}, {}),
-    "message.send": ("message", "Send a message to a seat. The Strategist can also address human or maintenance. The runtime supplies your sender identity.",
+    "message.send": ("message", "Send a message to a seat. The Strategist can also address the human. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
-    "maintenance.list": ("message", "Read the factory's maintenance reports and replies, including reports marked overtaken by events.", {}, {}),
-    "maintenance.obe": ("message", "Mark a pending maintenance report as overtaken by events. Keep its original message and record why it no longer needs a response.",
-                        {"id": INT, "reason": TEXT}, {}),
     "seat.list": ("message", "List declared seats, their capabilities, and their current activity and linked tasks.",
                   {}, {}),
     "objective.list": ("task_read", "List the human's explicitly approved objective IDs and scope.",
                        {}, {}),
+    "standing.show": (None, "Read the operator's current standing authorizations within approved objectives.", {}, {}),
+    "standing.remember": ("message", "Add an exact excerpt of a current standing decision from a human Inbox message. Use its message ID and quote.",
+                          {"id": INT, "quote": TEXT}, {}),
+    "standing.forget": ("message", "Remove standing authorizations recorded from a superseded Inbox message.", {"id": INT}, {}),
     "task.list": ("task_read", "Read the authorized task backlog and its states.",
                   {}, {"status": TEXT, "seat": TEXT}),
     "task.show": ("task_read", "Read a task, its acceptance criteria, evidence, and history.",
@@ -33,7 +34,7 @@ OPERATIONS = {
                     {"priority": INT, "dependencies": TEXTS, "write_scope": TEXTS}),
     "task.prioritize": ("task_manage", "Set an authorized task's priority.",
                         {"id": TEXT, "priority": INT}, {}),
-    "task.assign": ("task_manage", "Assign an authorized and ready task to its declared owner. TinyRig delivers the assignment.",
+    "task.assign": ("task_manage", "Assign a ready task to an execution seat. TinyRig delivers the assignment.",
                     {"id": TEXT, "seat": TEXT}, {}),
     "task.accept": ("task_manage", "Accept submitted work after checking its evidence and criteria.",
                     {"id": TEXT}, {"reason": TEXT}),
@@ -101,7 +102,7 @@ NATIVE_OPERATIONS = {"tinyrig_" + op.replace(".", "_").replace("-", "_"): op for
 def can_call(seat: SeatSpec, op: str) -> bool:
     if op not in OPERATIONS or (op == "skill.read" and not seat.skills):
         return False
-    if op.startswith("maintenance.") and not seat.maintenance_inbox:
+    if op in {"standing.remember", "standing.forget"} and not seat.inbox_contact:
         return False
     capability = OPERATIONS[op][0]
     return capability is None or capability in seat.capabilities

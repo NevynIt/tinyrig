@@ -31,18 +31,6 @@ def test_obsolete_work_leaves_the_queue_but_keeps_scope_and_history(tmp_path):
             for name in ("strategist", "project_manager"):
                 await engine.dispatch("message.send", {"recipient": name, "body": "Review the obsolete work."})
             await engine.step()
-            report = await native.call(
-                "strategist", "message.send", recipient="maintenance", body="The old runner is missing.", task_id=old,
-            )
-            with pytest.raises(ValueError, match="unavailable"):
-                await native.call("project_manager", "maintenance.obe", id=report["id"], reason="No longer needed.")
-            retired = await native.call("strategist", "maintenance.obe", id=report["id"], reason="Runner replaced.")
-            assert retired["body"] == report["body"] and retired["error"] == "Runner replaced."
-            assert (await native.call("strategist", "maintenance.list"))[0]["state"] == "obsolete"
-            assert (await engine.dispatch("inbox.activity", {}))["maintenance_waiting"] == 0
-            with pytest.raises(ValueError, match="marked OBE"):
-                await engine.dispatch("maintenance.reply", {"id": report["id"], "body": "Late response."})
-
             await native.call("project_manager", "task.assign", id=old, seat="builder")
             await native.call("project_manager", "task.obe", id=old, reason="Use the alternate route.")
             stored = await engine.dispatch("task.show", {"id": old})

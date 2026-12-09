@@ -283,6 +283,8 @@ class TaskBoard:
             raise ValueError(f"Unknown seat {seat}")
         if seat == actor:
             raise ValueError("A seat cannot assign work to itself")
+        if seat == self.manager:
+            raise ValueError("The Project Manager coordinates work. Assign this task to an execution seat.")
         if not task["ready"]:
             raise ValueError("All task dependencies must be completed before assignment")
         if len(self.active(seat)) >= self.max_active:

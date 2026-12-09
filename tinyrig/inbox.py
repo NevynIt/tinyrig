@@ -27,7 +27,7 @@ SECURITY_HEADERS = {
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
         "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     ),
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
 }
 
@@ -80,7 +80,6 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
         ("unavailable", "seat needs attention", "seats need attention"),
         ("open_tasks", "open task", "open tasks"),
         ("stalled_tasks", "task stalled", "tasks stalled"),
-        ("maintenance_waiting", "report awaiting maintenance", "reports awaiting maintenance"),
     ):
         count = activity.get(key, 0)
         if count:
@@ -88,7 +87,7 @@ def _render_activity(activity: dict[str, Any]) -> dict[str, str]:
     return {"dots": "".join(dots), "details": "".join(details)}
 
 
-def _render_task_summary(tasks: list[dict], queues: list[dict], maintenance: list[dict]) -> str:
+def _render_task_summary(tasks: list[dict], queues: list[dict]) -> str:
     parts = ['<article class="message task-summary" tabindex="-1">',
              '<header><strong>TinyRig</strong></header><div class="markdown">']
     if not tasks:
@@ -128,15 +127,6 @@ def _render_task_summary(tasks: list[dict], queues: list[dict], maintenance: lis
             if queue["task_ids"]:
                 detail += " · " + ", ".join(queue["task_ids"])
             parts.append(f'<li><strong>{escape(queue["seat"])}</strong> · {escape(detail)}</li>')
-        parts.append("</ul>")
-    if maintenance:
-        parts.append("<h2>Awaiting maintenance</h2><ul>")
-        for report in maintenance:
-            label = f'Report {int(report["id"])}'
-            if report["task_id"]:
-                label += f' · {report["task_id"]}'
-            body = shorten(report["body"], width=240, placeholder="…")
-            parts.append(f'<li><strong>{escape(label)}</strong><span class="task-reason">{escape(body)}</span></li>')
         parts.append("</ul>")
     parts.append("</div></article>")
     return "".join(parts)
@@ -186,6 +176,7 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
           <ul id="activity-list">{activity["details"]}</ul>
           <a data-snapshot="task-summary" href="task-summary">Tell me more</a>
           <a data-snapshot="objective-summary" href="objectives">Objectives</a>
+          <a href="standing">Standing authorizations</a>
         </div>
       </details>
       <details id="budget">
@@ -300,13 +291,56 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     async def task_summary(_request: web.Request) -> web.Response:
         summary = await dispatch("inbox.task_summary", {}, "human")
         return web.Response(
-            text=_render_task_summary(summary["tasks"], summary["queues"], summary["maintenance"]),
+            text=_render_task_summary(summary["tasks"], summary["queues"]),
             content_type="text/html",
         )
 
     async def objectives(_request: web.Request) -> web.Response:
         approved = await dispatch("inbox.objectives", {}, "human")
         return web.Response(text=_render_objectives(approved), content_type="text/html")
+
+    def standing_page(body: str, max_bytes: int, error: str = "") -> web.Response:
+        alert = f'<p role="alert">{escape(error)}</p>' if error else ""
+        return web.Response(text=f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Standing authorizations · {escape(project)}</title>
+  <script src="inbox-theme.js"></script>
+  <link rel="stylesheet" href="inbox.css">
+</head>
+<body>
+  <main>
+    <header class="top"><h1>Standing authorizations</h1><a href="./">Back to Inbox</a></header>
+    <form method="post" action="standing" id="compose">
+      <label for="standing-body">Decisions the team should use within approved objectives</label>
+      <textarea id="standing-body" name="body" rows="8" maxlength="{max_bytes}">{escape(body)}</textarea>
+      <p>Keep this list current and within {max_bytes:,} bytes.</p>
+      {alert}
+      <div class="actions"><button class="send" type="submit">Save authorizations</button></div>
+    </form>
+  </main>
+</body>
+</html>""", status=400 if error else 200, content_type="text/html")
+
+    async def standing(_request: web.Request) -> web.Response:
+        entries = await dispatch("standing.show", {}, "human")
+        return standing_page(entries["body"], entries["max_bytes"])
+
+    async def save_standing(request: web.Request) -> web.Response:
+        if not _same_origin(request):
+            raise web.HTTPForbidden(text="Save authorizations from the Inbox page.")
+        form = await request.post()
+        body = form.get("body")
+        if not isinstance(body, str):
+            raise web.HTTPBadRequest(text="Provide the standing authorizations as text.")
+        try:
+            await dispatch("standing.set", {"body": body}, "human")
+        except ValueError as error:
+            entries = await dispatch("standing.show", {}, "human")
+            return standing_page(body, entries["max_bytes"], str(error))
+        raise web.HTTPSeeOther(location="standing")
 
     def budget_response(status: dict) -> web.Response:
         public = (
@@ -373,6 +407,8 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     app.router.add_get("/activity", activity)
     app.router.add_get("/task-summary", task_summary)
     app.router.add_get("/objectives", objectives)
+    app.router.add_get("/standing", standing)
+    app.router.add_post("/standing", save_standing)
     app.router.add_get("/budget", budget)
     app.router.add_post("/budget", adjust_budget)
     app.router.add_get("/messages", history)

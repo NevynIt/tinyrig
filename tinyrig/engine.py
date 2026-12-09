@@ -11,7 +11,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import bench, bench_shell, files, gitops, governor, operations, usb, usb_trace
+from . import bench, bench_shell, files, gitops, governor, operations, standing, usb, usb_trace
 from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
@@ -43,6 +43,7 @@ class Engine:
             repository=project.repository, now=now, enqueue=self.store.enqueue,
             max_active=project.max_active_per_seat,
         )
+        self.retire_coordination_assignments()
         self.runtime = None
         self.connected = False
         self.lock = asyncio.Lock()
@@ -52,7 +53,31 @@ class Engine:
         self.next_connect = 0.0
         self.answers: dict[tuple[str, str], str] = {}
         self.explicit_replies: set[tuple[str, str]] = set()
+        self.standing_seen: dict[str, str] = {}
         self.wdog_due = self.now() + self.watchdog()["interval_minutes"] * 60
+
+    def retire_coordination_assignments(self):
+        manager = self.project.manager_seat
+        with self.db:
+            self.db.execute("""
+                UPDATE messages SET state='obsolete', error='Maintenance destination retired'
+                WHERE recipient=? AND state='queued'
+            """, (MAINTENANCE,))
+            rows = self.db.execute(
+                "SELECT * FROM tasks WHERE owner=? AND status IN (?, ?, ?, ?)", (manager, *ACTIVE, "submitted"),
+            ).fetchall()
+            for row in rows:
+                task = self.tasks.change(
+                    row, "tinyrig", "release-coordination-assignment", owner=None, status="backlog",
+                    pause_reason=row["pause_reason"] or "Project Manager assignments have been retired. Choose an execution seat.",
+                    event_details={"previous_owner": manager, "previous_status": row["status"]},
+                )
+                self.db.execute("""
+                    UPDATE messages SET state='cancelled', error='Project Manager assignment retired'
+                    WHERE task_id=? AND kind='assignment'
+                      AND state IN ('queued', 'dispatching', 'delivered', 'uncertain', 'failed')
+                """, (task["id"],))
+                self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{task['id']}",))
 
     def emit(self, method: str, payload: dict) -> None:
         self.events.put_nowait((method, payload))
@@ -84,7 +109,7 @@ class Engine:
             """)
         for name in self.project.seats:
             row = self.store.seat(name)
-            if row["thread"] and not row["stopped"]:
+            if row["thread"] and not row["stopped"] and row["state"] != "error":
                 await self.resume(name)
         for row in self.db.execute(
             "SELECT seat, thread FROM generations WHERE archived_at IS NULL AND archive_error IS NOT NULL"
@@ -92,6 +117,8 @@ class Engine:
             if row["seat"] in self.project.seats and self.store.seat(row["seat"])["thread"] != row["thread"]:
                 await self.archive(row["thread"])
         await self.refresh_limits()
+        if self.store.seat(self.project.manager_seat)["state"] == "error":
+            self.wdog_due = self.now()
         self.wake.set()
 
     async def close(self) -> None:
@@ -174,14 +201,6 @@ class Engine:
         self.wdog_due = now + settings["interval_minutes"] * 60
         seats = {name: self.seat_status(name) for name in self.project.seats}
         tasks = self.tasks.outstanding()
-        maintenance = [
-            {"id": message["id"], "task_id": message["task_id"],
-             "waiting_seconds": max(0, int(now - message["timestamp"]))}
-            for message in self.db.execute("""
-                SELECT id,task_id,timestamp FROM messages
-                WHERE recipient=? AND state='queued' ORDER BY id LIMIT 10
-            """, (MAINTENANCE,))
-        ]
         assignments, attention = [], []
         for task in tasks:
             owner = seats.get(task["owner"], {})
@@ -195,15 +214,26 @@ class Engine:
             if waiting not in {"paused", "working"}:
                 attention.append(task["id"])
         manager = self.project.manager_seat
+        unavailable = seats[manager]["stopped"] or seats[manager]["state"] in {"error", "offline"}
+        recipient = self.project.inbox_seat if unavailable else manager
+        if unavailable:
+            assignments = [
+                {key: task[key] for key in ("id", "status", "owner", "paused", "waiting_for")}
+                for task in assignments
+            ]
+            prompt = ("Watchdog. The Project Manager is unavailable. Use this task metadata to tell the operator "
+                      "what is waiting and which independent work can continue. Respect task holds.")
+        else:
+            prompt = ("Watchdog. Check the current standing authorizations before surfacing a decision. "
+                      "Use the waiting reasons to advance independent work or identify the next decision. Respect task holds.")
         with self.db:
             self.store.save_setting("watchdog_checked", now)
             pending = self.db.execute(
                 """SELECT 1 FROM messages WHERE recipient=? AND kind='watchdog'
-                   AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1""", (manager,),
+                   AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1""", (recipient,),
             ).fetchone()
-            if (attention or maintenance) and not pending:
-                self.store.enqueue("tinyrig", manager,
-                    "Watchdog. Use the waiting reason, seat capacity and open maintenance reports to find the next action. Give a clear prerequisite an owner. Tell the Strategist when the objective is blocked on maintenance or an operator decision. Respect task pauses.\n"
+            if attention and not pending:
+                self.store.enqueue("tinyrig", recipient, prompt + "\n"
                     + json.dumps({
                         "needs_attention": attention[:40], "assignments": assignments[:40],
                         "working": [name for name, seat in seats.items() if seat["state"] == "working"],
@@ -212,7 +242,6 @@ class Engine:
                             name: [task["id"] for task in tasks if task["owner"] == name and task["status"] in ACTIVE]
                             for name, seat in self.project.seats.items() if "task_report" in seat.capabilities
                         },
-                        "open_maintenance_reports": maintenance,
                         "seat_errors": [
                             {"seat": seat["name"], "state": seat["state"]}
                             for seat in seats.values() if seat["state"] in {"error", "offline"}
@@ -351,7 +380,8 @@ class Engine:
         budget = self.budget()
         busy = self.db.execute("SELECT COUNT(*) FROM seats WHERE active_turn IS NOT NULL").fetchone()[0]
         busy += self.db.execute("SELECT COUNT(*) FROM rotations WHERE phase='successor'").fetchone()[0]
-        for name in self.project.seats:
+        manager = self.project.manager_seat
+        for name in (manager, *(seat for seat in self.project.seats if seat != manager)):
             if busy >= budget["max_concurrent"]:
                 break
             row = self.store.seat(name)
@@ -384,6 +414,13 @@ class Engine:
         return (message["kind"] == "assignment" and message["task_id"] is not None
                 and self.tasks.get_task(message["task_id"])["pause_reason"] is not None)
 
+    def standing_context(self) -> str:
+        try:
+            body = standing.read(self.state) or "(none recorded)"
+        except (OSError, ValueError):
+            body = "(file unavailable; use existing verified decisions or ask the operator if needed)"
+        return "Current standing authorizations within approved objectives (read-only copy):\n" + body
+
     async def delivery_turn(self, name, message) -> bool:
         row = self.seat(name)
         thread = row["thread"]
@@ -396,6 +433,9 @@ class Engine:
         header = f"TinyRig message {message_id} from {message['sender']} ({message['kind']})."
         if message["sender"] == MAINTENANCE:
             header += "\nHarness maintenance update. Only the controlling human can approve project scope."
+        authorizations = self.standing_context()
+        if self.standing_seen.get(thread) != authorizations or message["kind"] in {"watchdog", "handover"}:
+            header += "\n\n" + authorizations
         task_paused = False
         if message["task_id"]:
             task = self.tasks.get_task(message["task_id"])
@@ -430,12 +470,15 @@ class Engine:
                 self.db.execute("UPDATE messages SET state=?, error=? WHERE id=?",
                                 ("failed" if exc.code is not None else "uncertain", str(exc), message_id))
             self.set_state(name, "error", str(exc))
+            if name == self.project.manager_seat:
+                self.wdog_due = self.now()
             if message["kind"] == "handover":
                 await self.fail_rotation(name, str(exc))
             return False
         with self.db:
             self.db.execute("UPDATE seats SET active_turn=? WHERE name=?", (turn, name))
             self.db.execute("UPDATE messages SET state='delivered', turn=? WHERE id=?", (turn, message_id))
+        self.standing_seen[thread] = authorizations
         return True
 
     def safe_to_rotate(self, name, rotation) -> bool:
@@ -504,6 +547,7 @@ class Engine:
                 "or an assigned task before taking further action.\n\n"
                 + rotation["handover"] + "\n\nActive work:\n"
                 + json.dumps(self.tasks.active(name), ensure_ascii=False)
+                + "\n\n" + self.standing_context()
             )
             turn = await self.runtime.turn(seat, candidate, text, writable=False)
         except CodexError as exc:
@@ -537,6 +581,7 @@ class Engine:
             self.db.execute("UPDATE generations SET archive_error='Archive pending' WHERE thread=?",
                             (seat["thread"],))
             self.db.execute("DELETE FROM rotations WHERE seat=?", (name,))
+        self.standing_seen.pop(seat["thread"], None)
         await self.archive(seat["thread"])
 
     async def archive(self, thread):
@@ -629,6 +674,8 @@ class Engine:
                                 ("processed" if completed else "failed", None if completed else error, message["id"]))
                 if completed and name == self.project.inbox_seat and message["sender"] == ADMIN and not explicit and answer.strip():
                     self.store.enqueue(name, ADMIN, answer)
+        if not completed and name == self.project.manager_seat:
+            self.wdog_due = self.now()
         if message and message["kind"] == "handover":
             rotation = self.store.rotation(name)
             if completed and rotation and rotation["handover"]:
@@ -646,7 +693,7 @@ class Engine:
             self.store.save_setting("allowance", {})
             self.db.execute("""
                 UPDATE seats SET state='offline', error='Codex App Server disconnected', active_turn=NULL
-                WHERE thread IS NOT NULL AND stopped=0
+                WHERE thread IS NOT NULL AND stopped=0 AND state<>'error'
             """)
             self.db.execute("""
                 UPDATE messages SET state='uncertain', error='Codex disconnected during delivery'
@@ -672,7 +719,7 @@ class Engine:
             rotation = self.store.rotation(actor)
             if rotation and rotation["phase"] == "handover" and op not in {
                 "context.handover", "skill.read", "file.read", "file.list", "task.show", "task.list", "objective.list",
-                "shared.read", "shared.list",
+                "shared.read", "shared.list", "standing.show",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
             if op not in {"bench.run", "bench.capture", "bench.shell"}:
@@ -757,8 +804,7 @@ class Engine:
             if actor != self.project.inbox_seat:
                 raise ValueError("The Strategist is the human's messaging endpoint")
         elif recipient == MAINTENANCE:
-            if actor != self.project.inbox_seat:
-                raise ValueError("The Strategist is the team's maintenance contact")
+            raise ValueError("Maintenance is a sender label. Address a project seat or the human through the Strategist.")
         else:
             self.seat(recipient)
         if recipient == actor:
@@ -770,36 +816,28 @@ class Engine:
         with self.db:
             return self.store.enqueue(actor, recipient, body, task_id, kind=kind)
 
-    def maintenance_reply(self, args):
-        message_id = integer(args.get("id"), "maintenance report ID", 1, (1 << 63) - 1)
-        report = self.store.message(message_id)
-        if report["recipient"] != MAINTENANCE:
-            raise ValueError("Choose a maintenance report")
-        if report["state"] == "obsolete":
-            raise ValueError("This maintenance report was marked OBE")
-        body = self.message_body(args.get("body"))
-        with self.db:
-            self.db.execute("UPDATE messages SET state='processed' WHERE id=?", (message_id,))
-            return self.store.enqueue(
-                MAINTENANCE, self.project.inbox_seat, f"Maintenance report {message_id}\n\n{body}",
-                task_id=report["task_id"],
-            )
-
-    def maintenance_obe(self, args):
-        message_id = integer(args.get("id"), "maintenance report ID", 1, (1 << 63) - 1)
-        report = self.store.message(message_id)
-        if report["recipient"] != MAINTENANCE:
-            raise ValueError("Choose a maintenance report")
-        if report["state"] == "obsolete":
-            return report
-        if report["state"] != "queued":
-            raise ValueError("Only a pending maintenance report can be marked OBE")
-        reason = self.message_body(args.get("reason"))
-        with self.db:
-            return dict(self.db.execute(
-                "UPDATE messages SET state='obsolete', error=? WHERE id=? RETURNING *",
-                (reason, message_id),
-            ).fetchone())
+    def update_standing(self, op, args, actor):
+        if op == "standing.set":
+            if actor != ADMIN:
+                raise ValueError("Only the operator can replace the standing authorization file")
+            return {"body": standing.write(self.state, args.get("body"))}
+        if actor != self.project.inbox_seat:
+            raise ValueError("The Strategist maintains the Inbox excerpts")
+        message_id = integer(args.get("id"), "Inbox message ID", 1, (1 << 63) - 1)
+        prefix = f"- [Inbox #{message_id}] "
+        current = standing.read(self.state).splitlines()
+        if op == "standing.remember":
+            message = self.store.message(message_id)
+            quote = " ".join(self.message_body(args.get("quote")).split())
+            if (message["sender"] != ADMIN or message["recipient"] != self.project.inbox_seat
+                    or quote not in " ".join(message["body"].split())):
+                raise ValueError("Quote an actual decision from a human Inbox message")
+            entry = prefix + quote
+            if entry not in current:
+                current.append(entry)
+        else:
+            current = [line for line in current if not line.startswith(prefix)]
+        return {"body": standing.write(self.state, "\n".join(current))}
 
     @staticmethod
     def message_body(body):
@@ -848,9 +886,6 @@ class Engine:
             SELECT COUNT(*), COUNT(CASE WHEN status='stalled' THEN 1 END)
             FROM tasks WHERE status NOT IN ('completed', 'failed', 'obsolete')
         """).fetchone()
-        maintenance_waiting = self.db.execute("""
-            SELECT COUNT(*) FROM messages WHERE recipient=? AND state='queued'
-        """, (MAINTENANCE,)).fetchone()[0]
         working = [seat["name"] for seat in seats
                    if seat["state"] == "working" or seat["phase"] == "successor"]
         details = []
@@ -870,7 +905,6 @@ class Engine:
                                for seat in seats),
             "open_tasks": open_tasks,
             "stalled_tasks": stalled_tasks,
-            "maintenance_waiting": maintenance_waiting,
         }
 
     def inbox_task_summary(self):
@@ -886,10 +920,7 @@ class Engine:
              "task_ids": sorted(row["task_ids"].split(",")) if row["task_ids"] else []}
             for row in queued if row["name"] in self.project.seats
         ]
-        maintenance = [dict(row) for row in self.db.execute("""
-            SELECT id, task_id, body FROM messages WHERE recipient=? AND state='queued' ORDER BY id LIMIT 10
-        """, (MAINTENANCE,))]
-        return {"tasks": self.tasks.outstanding(), "queues": queues, "maintenance": maintenance}
+        return {"tasks": self.tasks.outstanding(), "queues": queues}
 
     def inbox_objectives(self):
         rows = self.db.execute("""
@@ -1071,6 +1102,8 @@ class Engine:
         if op in {"task.close-failed", "task.obe"}:
             return self.close_task(op, args, actor)
         if op == "task.assign":
+            if name == self.project.manager_seat:
+                raise ValueError("The Project Manager coordinates work. Assign this task to an execution seat.")
             self.assign_gate(name)
             if "task_report" not in self.project.seats[name].capabilities:
                 raise ValueError("Assigned seats must be able to report progress")
@@ -1120,18 +1153,16 @@ class Engine:
                     raise ValueError("A maintenance update accepts only a body and an optional task ID")
                 return self.send(MAINTENANCE, args | {"recipient": self.project.inbox_seat}, kind="maintenance-update")
             case "maintenance.list":
-                if actor not in {ADMIN, self.project.inbox_seat}:
-                    raise ValueError("Only the Strategist or operator can read maintenance reports")
+                if actor != ADMIN:
+                    raise ValueError("Only the operator can read archived maintenance reports")
                 return [dict(row) for row in self.db.execute(
                     "SELECT * FROM messages WHERE recipient=? OR sender=? ORDER BY id DESC LIMIT 100",
                     (MAINTENANCE, MAINTENANCE),
                 )]
-            case "maintenance.reply":
-                return self.maintenance_reply(args)
-            case "maintenance.obe":
-                if actor not in {ADMIN, self.project.inbox_seat}:
-                    raise ValueError("Only the Strategist or operator can mark a maintenance report OBE")
-                return self.maintenance_obe(args)
+            case "standing.show":
+                return {"body": standing.read(self.state), "max_bytes": standing.MAX_BYTES}
+            case "standing.set" | "standing.remember" | "standing.forget":
+                return self.update_standing(op, args, actor)
             case "message.list":
                 self.seat(name)
                 return [dict(row) for row in self.db.execute(

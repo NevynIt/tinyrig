@@ -149,13 +149,11 @@ Every seat has a folder at `shared/SEAT` in the project state directory outside 
 
 The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
 
-### Report a harness issue
+### Standing authorizations and harness updates
 
-The Strategist can send a TinyRig defect or missing capability to `maintenance` using the regular message tool and the relevant task ID. A maintainer can read the durable project mailbox with `tinyrig maintenance list` and reply with `tinyrig maintenance reply REPORT_ID "message"`. The reply goes straight to the Strategist's seat. This mailbox is available through TinyRig's control socket.
+Open **Standing authorizations** in the Inbox activity menu to view or edit decisions that apply across tasks. The file is capped at 2 KiB and lives in project state outside Git. Use `tinyrig standing show` or `tinyrig standing set "…"` from the host. The Strategist maintains the list by recording excerpts from your Inbox decisions and removing superseded entries. It checks the current file before bringing you a decision. A standing authorization applies within approved objectives.
 
-From the host, use `tinyrig maintenance send "message"` for a harness update. TinyRig labels it **Maintenance** in Inbox history and in the seat's conversation. The operator's messages appear as **You** in Inbox. Only the human operator can approve an objective.
-
-The Strategist can list reports and mark a pending one overtaken by events through the maintenance tools. Operators can use `tinyrig maintenance obe REPORT_ID --reason "reason"`. The report and reason stay in the mailbox history while the activity panel stops showing it as pending.
+The team handles harness limitations through its own coordination. The Strategist brings operator decisions to Inbox. From the host, use `tinyrig maintenance send "…"` to send a harness update labelled **Maintenance**. The operator’s messages appear as **You**. Older reports are available with `tinyrig maintenance list`.
 
 ## Assign and verify work
 
@@ -165,7 +163,7 @@ The Project Manager or operator can run `tinyrig task close-failed TASK --reason
 
 Use `tinyrig task pause TASK --reason "…"` and `tinyrig task unpause TASK` to record a hold on one task. The PM can also use those tools from its seat. TinyRig holds new assignment delivery, blocks task starts and managed writes, and tells the owner to stop at a safe checkpoint. Commands already in flight can finish. Lifting a hold preserves the assignment and any separate blocker. Task views and task-linked messages show the current hold.
 
-The watchdog gives the PM the wait reason and activity for open tasks, each seat's occupied slots, and the IDs and ages of pending maintenance reports.
+The PM coordinates assignments and acceptance. Execution tasks go to other seats. The watchdog gives the PM open-task wait reasons, task holds, seat activity, and the current standing authorizations. When the PM is unavailable, the Strategist gets a status summary so it can keep the operator informed.
 
 Send a question through Inbox for discussion. Check **Authorize work described in this message** when the wording is ready to turn into a project objective. The service records the approval, and the Strategist routes the objective ID to the Project Manager. The Project Manager breaks it into dependent tasks, assigns each owner, and accepts verified submissions. A finished Codex turn does not complete its task.
 
@@ -176,7 +174,7 @@ The dots across the Inbox header show active seats. Click the dots or the line t
 
 Inbox follows your device’s light or dark appearance. Use the moon or sun in the header to change it. Your browser remembers the choice.
 
-Open the activity details and select **Tell me more** to see task owners, stall reasons, queued messages, and reports awaiting maintenance. Select **Objectives** for the approved scope and task counts.
+Open the activity details and select **Tell me more** to see task owners, stall reasons, and queued messages. Select **Objectives** for the approved scope and task counts.
 
 You can ask the Strategist how to use Inbox or the CLI. Its [built-in quick reference](../tinyrig/operator-guide.md) is available even when the project repository contains only project-specific documentation.
 
