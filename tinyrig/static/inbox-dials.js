@@ -102,7 +102,6 @@ function renderBudget() {
     "stopped by operator": "Stopped",
     "ahead of pacing or at reserve": "Pacing wait",
     "reset target reached": "Held for reset",
-    "minimum remaining allowance reached": "Allowance floor",
     "provider account limit": "Account limit",
     "near a shorter account limit": "Short-window limit",
     "paused by operator": "Paused",

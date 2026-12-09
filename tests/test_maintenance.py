@@ -53,7 +53,7 @@ def test_retires_maintenance_route_and_legacy_manager_assignment(demo):
     asyncio.run(workflow())
 
 
-def test_strategist_maintains_only_authentic_inbox_excerpts(demo):
+def test_strategist_maintains_standing_authorizations_in_its_own_words(demo):
     project, database = demo
 
     async def workflow():
@@ -75,21 +75,18 @@ def test_strategist_maintains_only_authentic_inbox_excerpts(demo):
                 await native.call("strategist", "standing.source", id=maintenance["id"])
             with pytest.raises(ValueError, match="unavailable"):
                 await native.call("project_manager", "standing.source", id=human["id"])
-            with pytest.raises(ValueError, match="actual decision"):
-                await native.call("strategist", "standing.remember", id=human["id"], quote="Do anything.")
-            with pytest.raises(ValueError, match="actual decision"):
-                await native.call("strategist", "standing.remember", id=maintenance["id"], quote=maintenance["body"])
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("project_manager", "standing.remember", id=human["id"], quote=decision)
-            updated = await native.call("strategist", "standing.remember", id=human["id"], quote=decision)
-            assert updated["body"] == f'Keep operator notes.\n- [Inbox #{human["id"]}] {decision}'
+                await native.call("project_manager", "standing.set", body="A PM edit.")
+            paraphrase = "Keep operator notes.\nThe team can use the shared sample for the current objective."
+            updated = await native.call("strategist", "standing.set", body=paraphrase)
+            assert updated["body"] == paraphrase
             assert (database.parent / FILENAME).stat().st_mode & 0o777 == 0o600
             await native.complete("strategist")
             assert updated["body"] in native.active["strategist"].text
             assert (await native.call("project_manager", "standing.show"))["body"] == updated["body"]
             with pytest.raises(ValueError, match="bytes"):
                 await engine.dispatch("standing.set", {"body": "é" * (MAX_BYTES // 2 + 1)})
-            retired = await native.call("strategist", "standing.forget", id=human["id"])
+            retired = await native.call("strategist", "standing.set", body="Keep operator notes.")
             assert retired["body"] == "Keep operator notes."
         finally:
             await engine.close()

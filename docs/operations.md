@@ -36,7 +36,7 @@ TinyRig searches upward from your current directory and stops at the nearest Git
 | Project `[project]` | Name, pinned factory name/version, repository path, project instructions, Inbox seat, Project Manager seat |
 | Project `[paths]`, `[seats.NAME]` | Named repository-relative directories. Each seat selects its template, supplies its required parameters, and may narrow grants and add its own instructions |
 | Both `[watchdog]` | `enabled`, `interval_minutes`. The default interval is 30 minutes |
-| Both `[budget]` | `enabled`, `pacing`, `remaining_at_reset`, `tolerance`, `max_concurrent`, `minimum_remaining`, `auto_redeem_reset` |
+| Both `[budget]` | `enabled`, `pacing`, `remaining_at_reset`, `tolerance`, `max_concurrent`, `auto_redeem_reset` |
 | Both `[tasks]` | `max_active_per_seat`, `require_acceptance` |
 
 Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, `bench`, and `environment_setup`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
@@ -151,7 +151,7 @@ The same factory can serve a different project by changing the bindings and spec
 
 ### Standing authorizations and harness updates
 
-Open **Standing authorizations** in the Inbox activity menu to view or edit decisions that apply across tasks. The file is capped at 2 KiB and lives in project state outside Git. Use `tinyrig standing show` or `tinyrig standing set "…"` from the host. The Strategist maintains the list by recording excerpts from your Inbox decisions and removing superseded entries. It checks the current file before bringing you a decision. A standing authorization applies within approved objectives.
+Open **Standing authorizations** in the Inbox activity menu to view or edit decisions that apply across tasks. The file is capped at 2 KiB and lives in project state outside Git. Use `tinyrig standing show` or `tinyrig standing set "…"` from the host. The Strategist maintains the list in its own words and sends an Inbox note after each update. It checks the current file before bringing you a decision. A standing authorization applies within approved objectives.
 
 The team handles harness limitations through its own coordination. The Strategist brings operator decisions to Inbox. From the host, use `tinyrig maintenance send "…"` to send a harness update labelled **Maintenance**. The operator’s messages appear as **You**. Older reports are available with `tinyrig maintenance list`.
 
@@ -170,7 +170,7 @@ Send a question through Inbox for discussion. Check **Authorize work described i
 | Action | Command |
 | --- | --- |
 | Show seats and current activity | `tinyrig status` |
-The dots across the Inbox header show active seats. Click the dots or the line to see names, linked tasks, queued work, budget waits, and stalled tasks. Click the allowance ring to open both dials. The outer dial adjusts pacing. **Stop** holds every new turn while active turns finish. **Use now** opens the available headroom above the reset target as soon as the scheduler has a free slot. The inner dial sets the percentage to keep at reset, measured backward from the end of the range. Account limits and the configured allowance floor apply in every position. Changes are saved when you release a dial or adjust it with the keyboard.
+The dots across the Inbox header show active seats. Click the dots or the line to see names, linked tasks, queued work, budget waits, and stalled tasks. Click the allowance ring to open both dials. The outer dial adjusts pacing. **Stop** holds every new turn while active turns finish. **Use now** opens the available headroom above the reset target as soon as the scheduler has a free slot. The inner dial sets the percentage to keep at reset, measured backward from the end of the range. Account limits apply in every position. Changes are saved when you release a dial or adjust it with the keyboard.
 
 Inbox follows your device’s light or dark appearance. Use the moon or sun in the header to change it. Your browser remembers the choice.
 
@@ -204,7 +204,7 @@ For API-key mode, use Codex's `login --with-api-key` with `CODEX_HOME` pointing 
 ## Recover and manage resources
 
 - **Watchdog.** `tinyrig watchdog status` shows the interval and last reminder. Outstanding tasks can prompt the Project Manager to check a dormant owner. A quiet team with nothing actionable stays idle.
-- **Budget.** `tinyrig budget status` reports allowance, window reset, pace, and reserve for ChatGPT sign-in. API-key sessions use the configured concurrency cap and skip ChatGPT allowance pacing. `budget pause` holds discretionary work in either mode. With ChatGPT sign-in, `budget resume` restores pacing and `budget resume --override` bypasses it. A positive `minimum_remaining` holds all new turns at or below its percentage in any current window and when fresh allowance data is unavailable. Use zero for ordinary API-key operation. The guard applies during an override. Give it headroom for unfinished turns and other apps sharing the account.
+- **Budget.** `tinyrig budget status` reports allowance, window reset, pace, and the target set in Inbox or with `tinyrig budget target PERCENT`. For ChatGPT sign-in, that target holds new turns at the reserve in the longest allowance window. The optional `remaining_at_reset` setting supplies the initial target before the operator sets one. Older `minimum_remaining` settings are ignored. `budget resume --override` bypasses pacing while preserving the operator's target and provider account limits. API-key sessions use the configured concurrency cap and skip ChatGPT allowance pacing. `budget pause` holds discretionary work in either mode.
 - **Context.** Seats keep the same native thread through assignments and compaction. With ChatGPT sign-in, Codex chooses when to compact. With API-key login, TinyRig sets Codex's native auto-compaction trigger to 180,000 tokens on start and resume. This is a compaction trigger. An individual request can exceed it. `tinyrig context status` shows occupancy for visibility. Legacy `[context]` thresholds are accepted and ignored. [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)
 - **Fresh thread.** Use `tinyrig context rotate SEAT` for a deliberate reset at the next safe assignment boundary. At an agreed stalled checkpoint use `--checkpoint`. The new thread receives a short handover and messages stay with the seat. `context history SEAT` shows generations and the handover. On upgrade, pending rotations from the old policy that could have been automatic are marked failed. Reissue a request you still want.
 - **Restart.** The server resumes the same native thread IDs. Deliveries without known completion become uncertain. Review effects before retrying. An active native turn blocks retry until it can safely resume. Work never becomes accepted solely because a turn disappeared.

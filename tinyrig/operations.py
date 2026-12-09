@@ -24,9 +24,8 @@ OPERATIONS = {
     "standing.show": (None, "Read the operator's current standing authorizations within approved objectives.", {}, {}),
     "standing.source": ("message", "Read an original human Inbox message by ID before recording a standing decision.",
                         {"id": INT}, {}),
-    "standing.remember": ("message", "Add an exact excerpt of a current standing decision from a human Inbox message. Use its message ID and quote.",
-                          {"id": INT, "quote": TEXT}, {}),
-    "standing.forget": ("message", "Remove standing authorizations recorded from a superseded Inbox message.", {"id": INT}, {}),
+    "standing.set": ("message", "Replace the short standing authorization file with current operator decisions in your own words. Tell the operator what changed.",
+                     {"body": TEXT}, {}),
     "task.list": ("task_read", "Read the authorized task backlog and its states.",
                   {}, {"status": TEXT, "seat": TEXT}),
     "task.show": ("task_read", "Read a task, its acceptance criteria, evidence, and history.",
@@ -104,7 +103,7 @@ NATIVE_OPERATIONS = {"tinyrig_" + op.replace(".", "_").replace("-", "_"): op for
 def can_call(seat: SeatSpec, op: str) -> bool:
     if op not in OPERATIONS or (op == "skill.read" and not seat.skills):
         return False
-    if op in {"standing.source", "standing.remember", "standing.forget"} and not seat.inbox_contact:
+    if op in {"standing.source", "standing.set"} and not seat.inbox_contact:
         return False
     capability = OPERATIONS[op][0]
     return capability is None or capability in seat.capabilities

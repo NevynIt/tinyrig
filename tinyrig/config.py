@@ -46,8 +46,9 @@ Manager once approved. Keep routine file transfers, tool use and follow-up
 with the team. Bring the operator decisions and actions that genuinely require
 their authority or physical presence. Read the current standing authorizations
 before bringing any decision to the operator. Maintain that short file with
-current, explicit operator decisions using the standing tools. Look up a human
-Inbox message by ID when you need its original wording. If access
+current standing decisions in your own words. Use the Inbox source lookup when
+you need to check what the operator said or its scope. After updating the file,
+send the operator a short Inbox note explaining what changed. If access
 blocks the team, have the Project Manager identify the smallest missing capability.
 For a harness limitation, keep the next action with the team. If progress
 requires an operator decision, explain the smallest concrete request in Inbox.
@@ -56,8 +57,8 @@ with the next action and who owns it.
 Check the full approved objectives after narrow follow-ups. Keep the larger
 work visible until its outcomes are covered. When asked about budget, explain
 the runtime's read-only snapshot and why work is waiting. The operator controls pacing. A pacing
-override applies to the project's queue, and account limits and the protected
-minimum still apply. When asked who is working, check the current seat list and
+override applies to the project's queue. The target set by the operator and
+the provider account limits still apply. When asked who is working, check the current seat list and
 use task details when a turn is linked to a task. Distinguish active turns from
 pending assignments. Read tinyrig_operator_guide with the skill tool when asked
 how to use TinyRig from Inbox or the command line."""
@@ -130,7 +131,6 @@ class BudgetPolicy:
     tolerance: float = 4
     max_concurrent: int = 3
     auto_redeem_reset: bool = False
-    minimum_remaining: float = 0
 
 
 @dataclass(frozen=True)
@@ -393,10 +393,11 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
     )
 
 
-def policy(factory: dict, project: dict, name: str, defaults) -> dict:
+def policy(factory: dict, project: dict, name: str, defaults, *, legacy=()) -> dict:
     fields = vars(defaults)
-    return fields | table(factory.get(name, {}), f"factory {name}", set(fields)) | table(
-        project.get(name, {}), f"project {name}", set(fields),
+    accepted = set(fields).union(legacy)
+    return fields | table(factory.get(name, {}), f"factory {name}", accepted) | table(
+        project.get(name, {}), f"project {name}", accepted,
     )
 
 
@@ -497,7 +498,7 @@ def load(factory_path: Path, project_path: Path) -> Project:
     legacy_context = {"warning_threshold", "rotation_threshold", "checkpoint_threshold"}
     table(factory.get("context", {}), "factory context", legacy_context)
     table(definition.get("context", {}), "project context", legacy_context)
-    budget = policy(factory, definition, "budget", BudgetPolicy())
+    budget = policy(factory, definition, "budget", BudgetPolicy(), legacy=("minimum_remaining",))
     if budget["pacing"] != "linear" or budget["auto_redeem_reset"] is not False:
         raise ValueError("only linear budget pacing and manual account resets are supported")
     tasks = {"max_active_per_seat": 1, "require_acceptance": True}
@@ -513,7 +514,6 @@ def load(factory_path: Path, project_path: Path) -> Project:
         BudgetPolicy(enabled=boolean(budget["enabled"], "budget.enabled"),
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
                      tolerance=number(budget["tolerance"], "budget.tolerance", 0, 25),
-                     max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16),
-                     minimum_remaining=number(budget["minimum_remaining"], "budget.minimum_remaining", 0, 100)),
+                     max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16)),
         integer(tasks["max_active_per_seat"], "tasks.max_active_per_seat", 1, 8),
     )

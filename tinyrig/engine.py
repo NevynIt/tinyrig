@@ -449,7 +449,7 @@ class Engine:
             budget = self.budget()
             snapshot = {key: budget[key] for key in (
                 "telemetry", "windows", "remaining_percent", "ideal_used_percent",
-                "target_remaining_percent", "minimum_remaining_percent", "max_concurrent",
+                "target_remaining_percent", "max_concurrent",
                 "discretionary", "admission_stopped", "reason",
             ) if key in budget}
             header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
@@ -818,29 +818,16 @@ class Engine:
 
     def standing_authorizations(self, op, args, actor):
         if op == "standing.set":
-            if actor != ADMIN:
-                raise ValueError("Only the operator can replace the standing authorization file")
+            if actor not in {ADMIN, self.project.inbox_seat}:
+                raise ValueError("Only the operator and the Strategist can update standing authorizations")
             return {"body": standing.write(self.state, args.get("body"))}
         if actor != self.project.inbox_seat:
-            raise ValueError("The Strategist maintains the Inbox excerpts")
+            raise ValueError("Only the Strategist can look up operator Inbox decisions")
         message_id = integer(args.get("id"), "Inbox message ID", 1, (1 << 63) - 1)
-        prefix = f"- [Inbox #{message_id}] "
-        if op == "standing.forget":
-            current = [line for line in standing.read(self.state).splitlines() if not line.startswith(prefix)]
-            return {"body": standing.write(self.state, "\n".join(current))}
         message = self.store.message(message_id)
         if message["sender"] != ADMIN or message["recipient"] != self.project.inbox_seat:
             raise ValueError("Choose an actual decision from a human Inbox message")
-        if op == "standing.source":
-            return {"id": message_id, "body": message["body"]}
-        quote = " ".join(self.message_body(args.get("quote")).split())
-        if quote not in " ".join(message["body"].split()):
-            raise ValueError("Quote an actual decision from a human Inbox message")
-        current = standing.read(self.state).splitlines()
-        entry = prefix + quote
-        if entry not in current:
-            current.append(entry)
-        return {"body": standing.write(self.state, "\n".join(current))}
+        return {"id": message_id, "body": message["body"]}
 
     @staticmethod
     def message_body(body):
@@ -1164,7 +1151,7 @@ class Engine:
                 )]
             case "standing.show":
                 return {"body": standing.read(self.state), "max_bytes": standing.MAX_BYTES}
-            case "standing.set" | "standing.source" | "standing.remember" | "standing.forget":
+            case "standing.set" | "standing.source":
                 return self.standing_authorizations(op, args, actor)
             case "message.list":
                 self.seat(name)

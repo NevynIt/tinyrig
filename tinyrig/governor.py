@@ -47,7 +47,6 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         "enabled": policy.enabled, "paused": paused, "override": override,
         "target_remaining_percent": target, "observed_at": observation.get("observed_at"),
         "speed_position": 50 if speed is None else speed,
-        "minimum_remaining_percent": policy.minimum_remaining,
         "telemetry": "available" if windows else "unknown", "windows": windows,
         "reset_credits": observation.get("reset_credits") if current else None,
         "max_concurrent": policy.max_concurrent,
@@ -86,24 +85,19 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
     else:
         status["hard_limit"] = False
     status["admission_stopped"] = status["hard_limit"]
-    if policy.minimum_remaining and not status["hard_limit"]:
-        if not windows:
-            status |= {"admission_stopped": True, "discretionary": False, "reason": "allowance floor requires fresh telemetry"}
-        elif any(100 - window["used_percent"] <= policy.minimum_remaining for window in windows):
-            status |= {"admission_stopped": True, "discretionary": False, "reason": "minimum remaining allowance reached"}
-    if speed is not None and not status["admission_stopped"]:
+    if not status["admission_stopped"]:
         if speed == 0:
             status |= {"admission_stopped": True, "discretionary": False, "reason": "stopped by operator"}
-        elif target and not windows:
+        elif policy.enabled and target > 0 and not windows:
             status |= {"admission_stopped": True, "discretionary": False, "reason": "reset target requires fresh telemetry"}
-        elif windows and 100 - windows[0]["used_percent"] <= target:
+        elif policy.enabled and windows and remaining <= target:
             status |= {"admission_stopped": True, "discretionary": False, "reason": "reset target reached"}
-        elif speed == 100:
+        elif speed == 100 and not paused:
             status |= {"discretionary": True, "reason": "full speed"}
     if windows:
         spendable = [
-            100 - windows[0]["used_percent"] - target,
-            *(100 - window["used_percent"] - policy.minimum_remaining for window in windows),
+            remaining - target if policy.enabled else remaining,
+            *(100 - window["used_percent"] for window in windows[1:]),
         ]
         if speed != 100 and policy.enabled and not override:
             spendable.append(ideal + policy.tolerance - windows[0]["used_percent"])

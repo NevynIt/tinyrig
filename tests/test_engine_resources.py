@@ -103,16 +103,16 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
     assert status(governor.snapshot(raw, now), override=True)["hard_limit"]
     assert status(allowance, clock=start + WEEK)["telemetry"] == "unknown"
     assert not status({})["discretionary"]
-    assert status({}, override=True)["discretionary"]
+    assert status({}, override=True)["reason"] == "reset target requires fresh telemetry"
 
 
-def test_allowance_floor_blocks_all_new_turns_with_override_or_unknown_telemetry(tmp_path):
+def test_dynamic_target_controls_turns_even_with_override_or_unknown_telemetry(tmp_path):
     async def verify():
-        pilot = replace(project(), budget=BudgetPolicy(minimum_remaining=52))
-        engine = Engine(pilot, tmp_path / "floor.db", Clock())
+        engine = Engine(project(), tmp_path / "target.db", Clock())
         runtime = Runtime(engine)
         await engine.open(runtime)
         try:
+            await engine.dispatch("budget.target", {"percent": 52})
             await engine.dispatch("budget.resume", {"override": True})
             engine.next_limits = engine.now() + 60
             with engine.db:
@@ -123,18 +123,22 @@ def test_allowance_floor_blocks_all_new_turns_with_override_or_unknown_telemetry
             assert not runtime.turns and engine.store.message(message["id"])["state"] == "queued"
 
             reading = await runtime.limits()
-            reading["rateLimits"]["secondary"] = {
-                "usedPercent": 48, "windowDurationMins": 300, "resetsAt": engine.now() + 50,
-            }
+            reading["rateLimits"]["primary"]["usedPercent"] = 48
             engine.emit("account/rateLimits/updated", reading)
             await engine.step()
-            assert engine.budget()["reason"] == "minimum remaining allowance reached"
+            assert engine.budget()["reason"] == "reset target reached"
             assert not runtime.turns
 
-            del reading["rateLimits"]["secondary"]
+            reading["rateLimits"]["primary"]["usedPercent"] = 90
+            reading["rateLimits"]["secondary"] = {
+                "usedPercent": 95, "windowDurationMins": 300, "resetsAt": engine.now() + 50,
+            }
+            await engine.dispatch("budget.target", {"percent": 6})
             engine.emit("account/rateLimits/updated", reading)
             await engine.step()
             assert runtime.turns[-1][0] == "strategist"
+            assert engine.budget()["available_now_percent"] == 4
+            assert "minimum_remaining_percent" not in engine.budget()
         finally:
             await engine.close()
 
@@ -161,8 +165,8 @@ def test_api_key_admits_assignments_without_chatgpt_allowance(tmp_path):
             await engine.step()
             assert runtime.turns[-1][0] == "formatter"
             assert engine.budget()["reason"] == "pacing disabled"
-            engine.project = replace(engine.project, budget=BudgetPolicy(minimum_remaining=52))
-            assert engine.budget()["admission_stopped"]
+            await engine.dispatch("budget.dial", {"target": 52})
+            assert not engine.budget()["admission_stopped"]
         finally:
             await engine.close()
 
@@ -171,7 +175,7 @@ def test_api_key_admits_assignments_without_chatgpt_allowance(tmp_path):
 
 def test_inbox_budget_dials_stop_new_turns_and_preserve_reset_target(tmp_path):
     async def verify():
-        pilot = replace(project(), budget=BudgetPolicy(minimum_remaining=20, remaining_at_reset=30))
+        pilot = replace(project(), budget=BudgetPolicy(remaining_at_reset=30))
         engine = Engine(pilot, tmp_path / "dial.db", Clock())
         runtime = Runtime(engine)
         await engine.open(runtime)
@@ -204,10 +208,11 @@ def test_inbox_budget_dials_stop_new_turns_and_preserve_reset_target(tmp_path):
 
             window["usedPercent"] = 80
             engine.emit("account/rateLimits/updated", reading)
-            await engine.dispatch("budget.dial", {"target": 0})
+            await engine.dispatch("budget.dial", {"target": 6})
             await engine.step()
-            assert engine.budget()["reason"] == "minimum remaining allowance reached"
-            assert len(runtime.turns) == 2
+            assert engine.budget()["reason"] == "full speed"
+            assert engine.budget()["available_now_percent"] == 14
+            assert engine.store.message(second["id"])["state"] == "delivered"
         finally:
             await engine.close()
 
