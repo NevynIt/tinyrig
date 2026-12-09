@@ -394,6 +394,8 @@ class Engine:
             self.db.execute("UPDATE messages SET state='dispatching', thread=? WHERE id=?", (thread, message_id))
         seat = self.project.seats[name]
         header = f"TinyRig message {message_id} from {message['sender']} ({message['kind']})."
+        if message["sender"] == MAINTENANCE:
+            header += "\nHarness maintenance update. Only the controlling human can approve project scope."
         task_paused = False
         if message["task_id"]:
             task = self.tasks.get_task(message["task_id"])
@@ -749,7 +751,7 @@ class Engine:
             self.wake.set()
             return result
 
-    def send(self, actor, args):
+    def send(self, actor, args, *, kind="message"):
         recipient = args.get("recipient")
         if recipient == ADMIN:
             if actor != self.project.inbox_seat:
@@ -766,7 +768,7 @@ class Engine:
         if task_id is not None:
             self.tasks.get_task(task_id)
         with self.db:
-            return self.store.enqueue(actor, recipient, body, task_id)
+            return self.store.enqueue(actor, recipient, body, task_id, kind=kind)
 
     def maintenance_reply(self, args):
         message_id = integer(args.get("id"), "maintenance report ID", 1, (1 << 63) - 1)
@@ -811,9 +813,12 @@ class Engine:
             after = integer(args.get("after", 0), "message cursor", 0, (1 << 63) - 1)
             return [dict(row) for row in self.db.execute("""
                 SELECT id,sender,recipient,body,timestamp,state FROM messages
-                WHERE id>? AND ((sender='human' AND recipient=?) OR (sender=? AND recipient='human'))
+                WHERE id>? AND (
+                    (recipient=? AND (sender=? OR (sender=? AND kind='maintenance-update')))
+                    OR (sender=? AND recipient=?)
+                )
                 ORDER BY id
-            """, (after, strategist, strategist))]
+            """, (after, strategist, ADMIN, MAINTENANCE, strategist, ADMIN))]
         body = self.message_body(args.get("body"))
         authorize = boolean(args.get("authorize", False), "authorize")
         with self.db:
@@ -1108,6 +1113,12 @@ class Engine:
                 return await self.stop(name)
             case "message.send":
                 return self.send(actor, args)
+            case "maintenance.send":
+                if actor != ADMIN:
+                    raise ValueError("Only the operator control channel can send harness updates")
+                if args.keys() - {"body", "task_id"}:
+                    raise ValueError("A maintenance update accepts only a body and an optional task ID")
+                return self.send(MAINTENANCE, args | {"recipient": self.project.inbox_seat}, kind="maintenance-update")
             case "maintenance.list":
                 if actor not in {ADMIN, self.project.inbox_seat}:
                     raise ValueError("Only the Strategist or operator can read maintenance reports")

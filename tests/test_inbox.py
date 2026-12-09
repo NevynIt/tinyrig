@@ -1,13 +1,53 @@
 import asyncio
+import shutil
 from base64 import b64encode
+from pathlib import Path
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from test_engine_workflow import FakeCodex
+from tinyrig import config
+from tinyrig.engine import Engine
 from tinyrig.inbox import create_inbox
 
 PASSWORD = "test-inbox-password"
 AUTH = {"Authorization": "Basic " + b64encode(f"operator:{PASSWORD}".encode()).decode()}
+
+
+def test_maintenance_update_has_its_own_inbox_and_seat_identity(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "example"
+    shutil.copytree(root / "examples/two-modules", repo)
+    project = config.load(root / "factory.toml", repo / "project.toml")
+
+    async def verify():
+        engine = Engine(project, tmp_path / "project.db", now=lambda: 1000)
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            await engine.dispatch("inbox.send", {"body": "Review the labels.", "authorize": True})
+            with pytest.raises(ValueError, match="only a body"):
+                await engine.dispatch("maintenance.send", {"body": "Update.", "authorize": True})
+            update = await engine.dispatch("maintenance.send", {"body": "The harness is ready."})
+            assert update["sender"] == "maintenance" and update["recipient"] == "strategist"
+            async with TestClient(TestServer(create_inbox(project.name, PASSWORD, engine.dispatch))) as client:
+                page = await client.get("/messages", headers=AUTH)
+                body = await page.text()
+                assert "<strong>You</strong>" in body and "Review the labels." in body
+                assert "<strong>Maintenance</strong>" in body and "The harness is ready." in body
+            await engine.step()
+            await native.complete("strategist")
+            turn = native.active["strategist"]
+            assert "from maintenance" in turn.text and "Only the controlling human" in turn.text
+            with pytest.raises(ValueError, match="unavailable"):
+                await native.call("strategist", "maintenance.send", body="Impersonation attempt.")
+            objectives = await native.call("strategist", "objective.list")
+            assert [record["body"] for record in objectives] == ["Review the labels."]
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
 
 
 def test_authenticated_inbox_exchanges_messages_with_router():

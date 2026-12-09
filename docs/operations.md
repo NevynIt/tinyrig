@@ -153,6 +153,8 @@ The same factory can serve a different project by changing the bindings and spec
 
 The Strategist can send a TinyRig defect or missing capability to `maintenance` using the regular message tool and the relevant task ID. A maintainer can read the durable project mailbox with `tinyrig maintenance list` and reply with `tinyrig maintenance reply REPORT_ID "message"`. The reply goes straight to the Strategist's seat. This mailbox is available through TinyRig's control socket.
 
+From the host, use `tinyrig maintenance send "message"` for a harness update. TinyRig labels it **Maintenance** in Inbox history and in the seat's conversation. The operator's messages appear as **You** in Inbox. Only the human operator can approve an objective.
+
 The Strategist can list reports and mark a pending one overtaken by events through the maintenance tools. Operators can use `tinyrig maintenance obe REPORT_ID --reason "reason"`. The report and reason stay in the mailbox history while the activity panel stops showing it as pending.
 
 ## Assign and verify work
