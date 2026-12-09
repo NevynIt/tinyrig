@@ -68,6 +68,13 @@ def test_strategist_maintains_only_authentic_inbox_excerpts(demo):
             await engine.dispatch("message.send", {"recipient": "project_manager", "body": "Review the example."})
             await engine.step()
             assert "Keep operator notes." in native.active["strategist"].text
+            assert await native.call("strategist", "standing.source", id=human["id"]) == {
+                "id": human["id"], "body": decision,
+            }
+            with pytest.raises(ValueError, match="actual decision"):
+                await native.call("strategist", "standing.source", id=maintenance["id"])
+            with pytest.raises(ValueError, match="unavailable"):
+                await native.call("project_manager", "standing.source", id=human["id"])
             with pytest.raises(ValueError, match="actual decision"):
                 await native.call("strategist", "standing.remember", id=human["id"], quote="Do anything.")
             with pytest.raises(ValueError, match="actual decision"):

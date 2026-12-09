@@ -816,7 +816,7 @@ class Engine:
         with self.db:
             return self.store.enqueue(actor, recipient, body, task_id, kind=kind)
 
-    def update_standing(self, op, args, actor):
+    def standing_authorizations(self, op, args, actor):
         if op == "standing.set":
             if actor != ADMIN:
                 raise ValueError("Only the operator can replace the standing authorization file")
@@ -825,18 +825,21 @@ class Engine:
             raise ValueError("The Strategist maintains the Inbox excerpts")
         message_id = integer(args.get("id"), "Inbox message ID", 1, (1 << 63) - 1)
         prefix = f"- [Inbox #{message_id}] "
+        if op == "standing.forget":
+            current = [line for line in standing.read(self.state).splitlines() if not line.startswith(prefix)]
+            return {"body": standing.write(self.state, "\n".join(current))}
+        message = self.store.message(message_id)
+        if message["sender"] != ADMIN or message["recipient"] != self.project.inbox_seat:
+            raise ValueError("Choose an actual decision from a human Inbox message")
+        if op == "standing.source":
+            return {"id": message_id, "body": message["body"]}
+        quote = " ".join(self.message_body(args.get("quote")).split())
+        if quote not in " ".join(message["body"].split()):
+            raise ValueError("Quote an actual decision from a human Inbox message")
         current = standing.read(self.state).splitlines()
-        if op == "standing.remember":
-            message = self.store.message(message_id)
-            quote = " ".join(self.message_body(args.get("quote")).split())
-            if (message["sender"] != ADMIN or message["recipient"] != self.project.inbox_seat
-                    or quote not in " ".join(message["body"].split())):
-                raise ValueError("Quote an actual decision from a human Inbox message")
-            entry = prefix + quote
-            if entry not in current:
-                current.append(entry)
-        else:
-            current = [line for line in current if not line.startswith(prefix)]
+        entry = prefix + quote
+        if entry not in current:
+            current.append(entry)
         return {"body": standing.write(self.state, "\n".join(current))}
 
     @staticmethod
@@ -1161,8 +1164,8 @@ class Engine:
                 )]
             case "standing.show":
                 return {"body": standing.read(self.state), "max_bytes": standing.MAX_BYTES}
-            case "standing.set" | "standing.remember" | "standing.forget":
-                return self.update_standing(op, args, actor)
+            case "standing.set" | "standing.source" | "standing.remember" | "standing.forget":
+                return self.standing_authorizations(op, args, actor)
             case "message.list":
                 self.seat(name)
                 return [dict(row) for row in self.db.execute(

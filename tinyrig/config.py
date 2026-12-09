@@ -46,7 +46,8 @@ Manager once approved. Keep routine file transfers, tool use and follow-up
 with the team. Bring the operator decisions and actions that genuinely require
 their authority or physical presence. Read the current standing authorizations
 before bringing any decision to the operator. Maintain that short file with
-current, explicit operator decisions using the standing tools. If access
+current, explicit operator decisions using the standing tools. Look up a human
+Inbox message by ID when you need its original wording. If access
 blocks the team, have the Project Manager identify the smallest missing capability.
 For a harness limitation, keep the next action with the team. If progress
 requires an operator decision, explain the smallest concrete request in Inbox.
