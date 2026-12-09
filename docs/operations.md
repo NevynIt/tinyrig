@@ -169,6 +169,8 @@ Send a question through Inbox for discussion. Check **Authorize work described i
 
 The dots across the Inbox header show active seats. Click the dots or the line to see names, linked tasks, queued work, budget waits, and stalled tasks. Click the allowance ring to open both dials. The outer dial adjusts pacing. **Stop** holds every new turn while active turns finish. **Use now** opens the available headroom above the reset target as soon as the scheduler has a free slot. The inner dial sets the percentage to keep at reset, measured backward from the end of the range. Account limits apply in every position. Changes are saved when you release a dial or adjust it with the keyboard.
 
+Below the dials, the next allowance reset is shown in your browser’s local time. The chart shows the last 24 hours in 15-minute buckets, with turns started per minute and the percentage left in the same allowance window as the dial. Resets and missing allowance samples break the allowance line. History begins when the updated service starts collecting it.
+
 Inbox follows your device’s light or dark appearance. Use the moon or sun in the header to change it. Your browser remembers the choice.
 
 Open the activity details and select **Tell me more** to see which tasks have a running turn, task holds, and why messages are waiting. Select **Objectives** for the approved scope and task counts. **Deliveries needing attention** links uncertain and blocked messages to the relevant conversation generation. Open **Codex sessions** or click a seat name to read its current or archived session. The session view shows conversation messages and tool status and leaves the seat running through TinyRig.

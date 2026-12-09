@@ -70,7 +70,9 @@ def test_authenticated_inbox_exchanges_messages_with_router():
                 }
             if operation in {"budget.status", "budget.dial"}:
                 return {"speed_position": details.get("speed", 50), "reason": "stopped by operator",
-                        "remaining_percent": 57, "reset_credits": ["private"]}
+                        "remaining_percent": 57, "resets_at": 2000, "reset_credits": ["private"]}
+            if operation == "budget.history":
+                return [{"time": 900, "remaining_percent": 57, "turns_per_minute": .2, "resets_at": 2000}]
             messages.extend(
                 [
                     {"id": 1, "sender": "human", "body": details["body"], "timestamp": 1.0},
@@ -89,6 +91,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert response.status == 200
             page = await response.text()
             assert "Project &amp; partner" in page
+            assert 'id="budget-history"' in page and 'id="budget-reset"' in page
             assert 'href="task-summary">Tell me more</a>' in page
             assert 'href="objectives">Objectives</a>' in page
             assert 'href="standing">Standing authorizations</a>' in page
@@ -117,7 +120,13 @@ def test_authenticated_inbox_exchanges_messages_with_router():
 
             origin = {"Origin": str(client.make_url("/").origin())}
             status = await client.get("/budget", headers=AUTH)
-            assert "reset_credits" not in await status.json()
+            budget = await status.json()
+            assert budget["resets_at"] == 2000 and "reset_credits" not in budget
+            assert (await client.get("/budget/history")).status == 401
+            history = await client.get("/budget/history", headers=AUTH)
+            assert (await history.json())[0]["turns_per_minute"] == .2
+            assert calls[-1] == ("budget.history", {}, "human")
+            assert (await client.get("/inbox-budget-history.js", headers=AUTH)).content_type == "text/javascript"
             assert (await client.post("/budget", json={"speed": 0}, headers=AUTH)).status == 403
             assert (await client.post("/budget", json={"speed": 0}, headers=origin)).status == 401
             tuned = await client.post("/budget", json={"speed": 0}, headers=AUTH | origin)

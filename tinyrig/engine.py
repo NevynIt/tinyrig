@@ -216,8 +216,12 @@ class Engine:
                 self.sessions.check_connection(self.runtime)
         else:
             with self.db:
-                self.store.save_setting("allowance", governor.snapshot(limits, self.now()))
+                self.save_allowance(governor.snapshot(limits, self.now()))
                 self.store.save_setting("allowance_error", None)
+
+    def save_allowance(self, observation):
+        self.store.save_setting("allowance", observation)
+        self.store.record_allowance(observation)
 
     def budget(self):
         policy = self.project.budget
@@ -652,6 +656,7 @@ class Engine:
         with self.db:
             self.db.execute("UPDATE seats SET active_turn=? WHERE name=?", (turn, name))
             self.db.execute("UPDATE messages SET state='delivered', turn=? WHERE id=?", (turn, message_id))
+            self.store.record_turn_started()
         self.sessions.watch(thread, turn)
         self.standing_seen[thread] = authorizations
         return True
@@ -730,6 +735,7 @@ class Engine:
             return False
         with self.db:
             self.db.execute("UPDATE rotations SET turn=? WHERE seat=?", (turn, name))
+            self.store.record_turn_started()
         self.sessions.watch(candidate, turn)
         return True
 
@@ -787,7 +793,7 @@ class Engine:
                     updated = governor.snapshot({"rateLimits": limit}, self.now())
                     # The notification omits these account-level facts from the polled response.
                     updated.update({key: previous.get(key) for key in ("ordinary_usage_allowed", "reset_credits")})
-                    self.store.save_setting("allowance", updated)
+                    self.save_allowance(updated)
             return
         thread = event.get("threadId")
         if not thread:
@@ -1463,6 +1469,8 @@ class Engine:
                 return self.save_handover(actor, args)
             case "budget.status":
                 return self.budget()
+            case "budget.history":
+                return self.store.budget_history()
             case "budget.dial":
                 if actor != ADMIN:
                     raise ValueError("Only the operator can adjust the budget dials")

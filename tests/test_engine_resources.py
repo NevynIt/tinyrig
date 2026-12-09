@@ -9,6 +9,7 @@ from tinyrig import governor
 from tinyrig.config import BudgetPolicy, load
 from tinyrig.engine import Engine
 from tinyrig.operations import HANDOVER_FIELDS
+from tinyrig.store import BUDGET_BUCKET_SECONDS, Store
 
 ROOT = Path(__file__).resolve().parents[1]
 WEEK = 7 * 86400
@@ -101,6 +102,7 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
         return governor.budget_status(policy, allowance, clock, paused=paused, target=10, override=override)
 
     paced = status(allowance)
+    assert paced["resets_at"] == start + WEEK
     assert paced["discretionary"] and paced["ideal_used_percent"] == 54
     assert paced["catch_up_percent"] == 24 and paced["available_percent_per_hour"] > 0
     assert not status(allowance, paused=True)["discretionary"]
@@ -113,6 +115,43 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
     assert status(allowance, clock=start + WEEK)["telemetry"] == "unknown"
     assert not status({})["discretionary"]
     assert status({}, override=True)["reason"] == "reset target requires fresh telemetry"
+
+
+def test_allowance_history_records_turn_rates_and_breaks_at_reset(tmp_path):
+    clock = Clock()
+    interval = BUDGET_BUCKET_SECONDS
+    start = int(clock.now) // interval * interval
+    reset = start + 3 * interval
+    clock.now = start + 60
+    database = tmp_path / "budget.db"
+    store = Store(database, [], clock, "demo")
+
+    def observe(used, next_reset):
+        store.record_allowance({"observed_at": clock.now, "windows": [
+            {"resets_at": next_reset, "used_percent": used},
+        ]})
+
+    with store.db:
+        store.record_turn_started()
+        store.record_turn_started()
+        observe(20, reset)
+        observe(15, reset)
+        clock.now = start + interval + 10
+        observe(10, reset)
+        clock.now = reset + 120
+        observe(1, reset + WEEK)
+        store.record_turn_started()
+    store.db.close()
+
+    store = Store(database, [], clock, "demo")
+    try:
+        points = store.budget_history()
+        assert [point["time"] for point in points] == [start + n * interval for n in range(4)]
+        assert [point["turns_per_minute"] for point in points] == [.133, 0, 0, .5]
+        assert [point["remaining_percent"] for point in points] == [80, 80, None, 99]
+        assert [point["resets_at"] for point in points] == [reset, reset, None, reset + WEEK]
+    finally:
+        store.db.close()
 
 
 def test_dynamic_target_controls_turns_even_with_override_or_unknown_telemetry(tmp_path):
@@ -543,6 +582,9 @@ def test_rotation_preserves_queued_messages_and_switches_only_on_success(tmp_pat
             history = await engine.dispatch("context.history", {"seat": "formatter"})
             assert history[0]["handover"]["references"] == task and history[0]["archived_at"]
             assert runtime.archives == [thread]
+            assert (await engine.dispatch("budget.history", {}))[-1]["turns_per_minute"] == round(
+                len(runtime.turns) / max(1, (engine.now() % BUDGET_BUCKET_SECONDS) / 60), 3
+            )
             assert (await engine.dispatch("task.show", {"id": task}))["status"] == "submitted"
             with pytest.raises(ValueError, match="unavailable"):
                 await engine.tool(thread, "tinyrig_message_send", {"recipient": "strategist", "body": "old"}, handover[2])

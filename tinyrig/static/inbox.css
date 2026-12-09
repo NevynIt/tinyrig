@@ -176,6 +176,18 @@ h1 {
 .dial-legend i { display: inline-block; vertical-align: middle; width: 11px; height: 3px; margin-inline-end: 4px; background: var(--ink); }
 .dial-legend .plan-swatch { width: 3px; height: 9px; background: var(--pace); }
 .dial-legend .keep-swatch { width: 7px; height: 7px; border-radius: 50%; background: var(--reserve); }
+.budget-reset { text-align: center; margin: .55rem 0 0; color: var(--muted); font-size: .82rem; }
+.budget-reset time { margin-inline-start: .2rem; }
+.budget-history { margin: .7rem 0 0; padding-top: .55rem; border-top: 1px solid var(--line); font-size: .8rem; }
+.budget-history figcaption, .budget-history output { display: block; color: var(--muted); text-align: center; }
+.budget-history canvas { display: block; width: 100%; height: auto; }
+.budget-history canvas:focus-visible { outline: 2px solid var(--accent); }
+.history-legend { display: flex; justify-content: center; flex-wrap: wrap; gap: .25rem .8rem; }
+.history-legend span:first-child { color: var(--pace); }
+.history-legend span:last-child { color: var(--reserve); }
+.history-legend span::before { content: ""; display: inline-block; vertical-align: middle; width: .8rem;
+  margin-inline-end: .3rem; border-top: 2px solid currentColor; }
+.budget-history output { min-height: 1.2em; margin-top: .2rem; }
 #budget-target { color: var(--reserve); font-weight: 650; }
 
 .history {

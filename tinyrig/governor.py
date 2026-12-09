@@ -69,6 +69,7 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
             "ideal_used_percent": round(ideal, 2),
             "catch_up_percent": round(max(0, ideal - longest["used_percent"]), 2),
             "remaining_percent": round(remaining, 2),
+            "resets_at": longest["resets_at"],
             "available_percent_per_hour": round(max(0, remaining - target) / seconds_left * 3600, 2),
             "discretionary": within_pace and short_headroom,
             "reason": (
