@@ -126,6 +126,13 @@ class Store:
             "SELECT * FROM messages WHERE recipient=? AND state='queued' ORDER BY id", (name,),
         ).fetchall()
 
+    def supersede_assignment(self, task_id, owner):
+        self.db.execute("""
+            UPDATE messages SET state='cancelled', error='Task reassigned'
+            WHERE task_id=? AND recipient=? AND kind='assignment'
+                AND state IN ('queued', 'failed', 'uncertain')
+        """, (task_id, owner))
+
     def message(self, message_id):
         row = self.db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
         if row is None:

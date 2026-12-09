@@ -35,7 +35,7 @@ OPERATIONS = {
                     {"priority": INT, "dependencies": TEXTS, "write_scope": TEXTS}),
     "task.prioritize": ("task_manage", "Set an authorized task's priority.",
                         {"id": TEXT, "priority": INT}, {}),
-    "task.assign": ("task_manage", "Assign a ready task to an execution seat. TinyRig delivers the assignment.",
+    "task.assign": ("task_manage", "Assign a ready backlog task or transfer an assigned or stalled task to another execution seat. TinyRig keeps the task ID and history and delivers the new assignment.",
                     {"id": TEXT, "seat": TEXT}, {}),
     "task.accept": ("task_manage", "Accept submitted work after checking its evidence and criteria.",
                     {"id": TEXT}, {"reason": TEXT}),

@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS task_history (
 """
 
 ACTIVE = ("assigned", "started", "stalled")
+REASSIGNABLE = ("assigned", "stalled")
 TERMINAL = ("completed", "failed", "obsolete")
 STATES = ("backlog", *ACTIVE, "submitted", *TERMINAL)
 REPORTS = {
@@ -298,11 +299,27 @@ class TaskBoard:
         row = self.get_task(args.get("id"))
         if row["pause_reason"] is not None:
             raise ValueError(f"Unpause {args['id']} before assigning it")
-        self.assert_status(row, "backlog")
         seat = required_text(args, "seat")
-        self.assert_assignable(self.task(row), seat, actor)
-        task = self.change(row, actor, "assign", owner=seat, status="assigned")
-        self.send_assignment(task, actor)
+        task = self.task(row)
+        if row["status"] not in REASSIGNABLE and row["status"] != "backlog":
+            raise ValueError(f"Task {task['id']} is {row['status']}; assign a backlog, assigned, or stalled task")
+        previous = {}
+        if row["owner"] == seat:
+            if row["status"] == "stalled":
+                raise ValueError(f"Task {task['id']} is already assigned to {seat}; resume it after resolving the blocker")
+            return task
+        self.assert_assignable(task, seat, actor)
+        if row["status"] == "backlog":
+            task = self.change(row, actor, "assign", owner=seat, status="assigned")
+        else:
+            previous = {
+                "previous_owner": row["owner"], "previous_status": row["status"], "previous_reason": row["reason"],
+            }
+            task = self.change(
+                row, actor, "reassign", event_details=previous,
+                owner=seat, status="assigned", reason=None if row["status"] == "stalled" else row["reason"],
+            )
+        self.send_assignment(task, actor, previous)
         return task
 
     def change_priority(self, args: dict, actor: str) -> dict:
@@ -422,7 +439,7 @@ class TaskBoard:
             (seq, actor, action, now, json.dumps(details or {})),
         )
 
-    def send_assignment(self, task: dict, actor: str) -> None:
+    def send_assignment(self, task: dict, actor: str, previous: dict | None = None) -> None:
         fields = ("id", "title", "description", "criteria", "objective", "write_scope", "reason")
-        body = json.dumps({field: task[field] for field in fields}, ensure_ascii=False)
+        body = json.dumps({field: task[field] for field in fields} | (previous or {}), ensure_ascii=False)
         self.enqueue(actor, task["owner"], f"Task assignment\n\n{body}", task_id=task["id"], kind="assignment")

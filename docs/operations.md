@@ -167,9 +167,6 @@ The PM coordinates assignments and acceptance. Execution tasks go to other seats
 
 Send a question through Inbox for discussion. Check **Authorize work described in this message** when the wording is ready to turn into a project objective. The service records the approval, and the Strategist routes the objective ID to the Project Manager. The Project Manager breaks it into dependent tasks, assigns each owner, and accepts verified submissions. A finished Codex turn does not complete its task.
 
-| Action | Command |
-| --- | --- |
-| Show seats and current activity | `tinyrig status` |
 The dots across the Inbox header show active seats. Click the dots or the line to see names, linked tasks, queued work, budget waits, and stalled tasks. Click the allowance ring to open both dials. The outer dial adjusts pacing. **Stop** holds every new turn while active turns finish. **Use now** opens the available headroom above the reset target as soon as the scheduler has a free slot. The inner dial sets the percentage to keep at reset, measured backward from the end of the range. Account limits apply in every position. Changes are saved when you release a dial or adjust it with the keyboard.
 
 Inbox follows your device’s light or dark appearance. Use the moon or sun in the header to change it. Your browser remembers the choice.
@@ -178,8 +175,12 @@ Open the activity details and select **Tell me more** to see which tasks have a 
 
 You can ask the Strategist how to use Inbox or the CLI. Its [built-in quick reference](../tinyrig/operator-guide.md) is available even when the project repository contains only project-specific documentation.
 
+| Action | Command |
+| --- | --- |
+| Show seats and current activity | `tinyrig status` |
 | Record a CLI approval | `tinyrig objective authorize "Approved scope"`, then send its ID with `tinyrig seat send strategist "Approved objective O001"` |
 | Inspect dependency, owner and evidence | `tinyrig task list` and `tinyrig task show T001` |
+| Assign or transfer a task | `tinyrig task assign T001 SEAT`. The Project Manager can use the same operation to transfer an assigned or stalled task once the old owner is idle |
 | Export recorded task events | `tinyrig task log` or `tinyrig task log T001 --format csv` |
 | Grant a local integration commit | `tinyrig task authorize-commit T001` |
 | Read a seat’s Codex session | `tinyrig context session SEAT` or `tinyrig context session SEAT --generation NUMBER` |

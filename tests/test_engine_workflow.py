@@ -288,6 +288,73 @@ def test_restart_resumes_exact_thread_and_delivers_waiting_message(demo):
     asyncio.run(run())
 
 
+def test_reassign_preserves_task_and_replaces_outstanding_delivery(demo, monkeypatch):
+    project, database = demo
+
+    async def verify():
+        engine = Engine(project, database, now=lambda: 1000)
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            objective = await engine.dispatch("objective.create", {"body": "Check the output."})
+            task = await engine.dispatch("task.create", {
+                "objective": objective["id"], "title": "Check formatting",
+                "description": "Check the display", "criteria": "Output matches the contract",
+            })
+            task_id = task["id"]
+            original = {"id": task_id, "seat": "formatter"}
+            moved = {"id": task_id, "seat": "normalizer"}
+            await engine.dispatch("task.assign", original)
+            first = engine.store.queued("formatter")[0]["id"]
+
+            withdraw = engine.store.supersede_assignment
+
+            def fail_after_withdrawal(*args):
+                withdraw(*args)
+                raise RuntimeError("interrupted transfer")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(engine.store, "supersede_assignment", fail_after_withdrawal)
+                with pytest.raises(RuntimeError, match="interrupted transfer"):
+                    await engine.dispatch("task.assign", moved)
+            assert (await engine.dispatch("task.show", {"id": task_id}))["owner"] == "formatter"
+            assert engine.store.message(first)["state"] == "queued"
+            assert not engine.store.queued("normalizer")
+
+            await engine.dispatch("task.assign", moved)
+            await engine.dispatch("task.assign", moved)
+            assert engine.store.message(first)["state"] == "cancelled"
+            assert len(engine.store.queued("normalizer")) == 1
+            with pytest.raises(ValueError, match="failed or uncertain"):
+                await engine.dispatch("message.retry", {"id": first})
+            await engine.step()
+            assert set(native.active) == {"normalizer"}
+            await native.call("normalizer", "task.start", id=task_id)
+            with pytest.raises(ValueError, match="is started"):
+                await engine.dispatch("task.assign", original)
+            await native.call("normalizer", "task.stall", id=task_id, reason="Bench unavailable")
+            with pytest.raises(ValueError, match="current turn"):
+                await engine.dispatch("task.assign", original)
+            await native.complete("normalizer")
+
+            reassigned = await native.call("project_manager", "task.assign", **original)
+            assert reassigned["id"] == task_id and reassigned["objective"] == objective["id"]
+            assert reassigned["owner"] == "formatter" and reassigned["status"] == "assigned"
+            assert reassigned["reason"] is None
+            await native.complete("project_manager")
+            assert "Bench unavailable" in native.active["formatter"].text
+            saved = await engine.dispatch("task.show", {"id": task_id})
+            assert [event["action"] for event in saved["history"]] == [
+                "create", "assign", "reassign", "start", "stall", "reassign",
+            ]
+            assert saved["history"][-1]["details"]["previous_owner"] == "normalizer"
+            assert saved["history"][-1]["details"]["previous_reason"] == "Bench unavailable"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_retry_resumes_an_errored_seats_exact_native_thread(demo):
     from tinyrig.codex import CodexError
 

@@ -77,7 +77,7 @@ def _task_actions(commands) -> None:
     create.add_argument("--write-scope", metavar="PATH", action="append")
     for action, help_text in (
         ("show", "Show a task and its history"),
-        ("assign", "Assign a task to a declared seat"),
+        ("assign", "Assign a backlog task or transfer an assigned or stalled task"),
         ("prioritize", "Set a task's priority"),
         ("start", "Report a task started"),
         ("stall", "Report a blocker"),

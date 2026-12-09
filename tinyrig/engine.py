@@ -16,7 +16,7 @@ from .codex import CodexError
 from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
 from .config import MAINTENANCE, Project, boolean, integer, number
 from .store import Store
-from .tasks import ACTIVE, TaskBoard
+from .tasks import ACTIVE, REASSIGNABLE, TaskBoard
 
 LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
@@ -1189,6 +1189,28 @@ class Engine:
         if rotation and rotation["phase"] != "failed":
             raise ValueError(f"{name} is waiting for a context rotation")
 
+    def assign_task(self, args, actor):
+        name = args["seat"]
+        self.assign_gate(name)
+        if "task_report" not in self.project.seats[name].capabilities:
+            raise ValueError("Assigned seats must be able to report progress")
+        previous = self.tasks.get_task(args["id"])
+        owner = previous["owner"]
+        if previous["status"] not in REASSIGNABLE or owner == name:
+            return self.tasks.handle("task.assign", args, actor)
+
+        old_seat = self.store.seat(owner)
+        rotation = self.store.rotation(owner)
+        if (old_seat and old_seat["active_turn"]) or (rotation and rotation["phase"] == "successor"):
+            raise ValueError(f"Wait for {owner}'s current turn to finish before reassigning {args['id']}")
+
+        with self.db:
+            self.db.execute("BEGIN")
+            task = self.tasks.handle("task.assign", args, actor)
+            self.store.supersede_assignment(task["id"], owner)
+            self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{task['id']}",))
+            return task
+
     def close_task(self, op, args, actor):
         task = self.tasks.get_task(args["id"])
         if op == "task.obe" and task["status"] == "obsolete":
@@ -1337,9 +1359,7 @@ class Engine:
         if op == "task.assign":
             if name == self.project.manager_seat:
                 raise ValueError("The Project Manager coordinates work. Assign this task to an execution seat.")
-            self.assign_gate(name)
-            if "task_report" not in self.project.seats[name].capabilities:
-                raise ValueError("Assigned seats must be able to report progress")
+            return self.assign_task(args, actor)
         if op == "task.reject":
             self.assign_gate(self.tasks.get_task(args.get("id"))["owner"])
         if op == "task.authorize-commit":
