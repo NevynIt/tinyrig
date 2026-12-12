@@ -59,8 +59,9 @@ function previewPlan() {
 }
 
 function renderPlan(plan) {
-  get("budget-plan").textContent = percent(plan);
-  const angle = startAngle + sweep * (plan ?? 0) / 100;
+  const visiblePlan = plan == null ? null : Math.round(plan * 10) / 10;
+  get("budget-plan").textContent = percent(visiblePlan);
+  const angle = startAngle + sweep * (visiblePlan ?? 0) / 100;
   const from = point(angle, 71);
   const to = point(angle, 86);
   const marker = get("plan-marker");
@@ -86,7 +87,7 @@ function renderBudget() {
   speed.disabled = target.disabled = !snapshot;
   if (snapshot) {
     const remaining = snapshot.remaining_percent;
-    const used = remaining == null ? null : 100 - remaining;
+    const used = snapshot.used_percent;
     get("allowance").setAttribute("aria-label", remaining == null ? "Allowance unavailable" : `Allowance, ${percent(remaining)} left`);
     get("allowance-arc").setAttribute("stroke-dasharray", `${remaining ?? 0} 100`);
     get("remaining").textContent = percent(remaining);
@@ -100,7 +101,7 @@ function renderBudget() {
   const reason = snapshot?.reason;
   const state = {
     "stopped by operator": "Stopped",
-    "ahead of pacing or at reserve": "Pacing wait",
+    "ahead of pacing or at reserve": "0% ready",
     "reset target reached": "Held for reset",
     "provider account limit": "Account limit",
     "near a shorter account limit": "Short-window limit",

@@ -433,7 +433,7 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
 
     def budget_response(status: dict) -> web.Response:
         public = (
-            "speed_position", "target_remaining_percent", "remaining_percent", "ideal_used_percent",
+            "speed_position", "target_remaining_percent", "remaining_percent", "used_percent", "ideal_used_percent",
             "pacing_elapsed_fraction", "available_now_percent", "reason",
         )
         return web.json_response({key: status.get(key) for key in public})

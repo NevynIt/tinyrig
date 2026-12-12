@@ -6,6 +6,7 @@ from .config import BudgetPolicy
 
 MAX_OBSERVATION_AGE = 300
 HEADROOM_PER_EXTRA_TURN = 2
+DIAL_PERCENT_DECIMALS = 1
 
 
 def measured(value):
@@ -62,15 +63,23 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         seconds_left = longest["resets_at"] - now
         elapsed = max(0, duration - seconds_left)
         fraction = elapsed / duration
-        ideal = (100 - target) * paced_fraction(fraction, status["speed_position"])
-        remaining = 100 - longest["used_percent"]
-        within_pace = longest["used_percent"] <= ideal + policy.tolerance and remaining > target
+        use_curve = policy.enabled and not override and speed != 100
+        spending_limit = 100 - target if policy.enabled else 100
+        # Compare the same percentages the operator sees on the dial.
+        plan = round(spending_limit * paced_fraction(fraction, status["speed_position"])
+                     if use_curve else spending_limit, DIAL_PERCENT_DECIMALS)
+        used = longest["used_percent"]
+        remaining = 100 - used
+        displayed_used = round(used, DIAL_PERCENT_DECIMALS)
+        curve_headroom = round(plan - displayed_used, DIAL_PERCENT_DECIMALS)
+        within_pace = curve_headroom > 0 and remaining > target
         short_headroom = all(window["used_percent"] < 97 for window in windows[1:])
         status |= {
             "pacing_elapsed_fraction": fraction,
-            "ideal_used_percent": round(ideal, 2),
-            "catch_up_percent": round(max(0, ideal - longest["used_percent"]), 2),
-            "remaining_percent": round(remaining, 2),
+            "ideal_used_percent": plan,
+            "used_percent": displayed_used,
+            "catch_up_percent": max(0, curve_headroom),
+            "remaining_percent": round(100 - displayed_used, DIAL_PERCENT_DECIMALS),
             "available_percent_per_hour": round(max(0, remaining - target) / seconds_left * 3600, 2),
             "discretionary": within_pace and short_headroom,
             "reason": (
@@ -80,12 +89,12 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         }
         if not short_headroom:
             status["ready_at"] = max(window["resets_at"] for window in windows[1:] if window["used_percent"] >= 97)
-        if not within_pace:
-            fraction_needed = (longest["used_percent"] - policy.tolerance) / max(1, 100 - target)
-            if remaining <= target or fraction_needed >= 1:
+        if use_curve and not within_pace:
+            next_visible_plan = displayed_used + 0.5 * 10 ** -DIAL_PERCENT_DECIMALS
+            if remaining <= target or next_visible_plan >= spending_limit:
                 ready = longest["resets_at"]
             elif 0 < status["speed_position"] < 100:
-                elapsed_needed = 1 - paced_fraction(1 - max(0, fraction_needed), status["speed_position"])
+                elapsed_needed = 1 - paced_fraction(1 - next_visible_plan / spending_limit, status["speed_position"])
                 ready = longest["resets_at"] - duration * (1 - elapsed_needed)
             else:
                 ready = longest["resets_at"]
@@ -117,8 +126,10 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
             remaining - target if policy.enabled else remaining,
             *(100 - window["used_percent"] for window in windows[1:]),
         ]
-        if speed != 100 and policy.enabled and not override:
-            spendable.append(ideal + policy.tolerance - windows[0]["used_percent"])
+        if use_curve:
+            spendable.append(curve_headroom)
+            if curve_headroom <= 0:
+                status["admission_stopped"] = True
         headroom = max(0, min(spendable))
         status["available_now_percent"] = round(headroom, 2) if status["discretionary"] else 0
         status["max_concurrent"] = min(policy.max_concurrent, 1 + int(headroom / HEADROOM_PER_EXTRA_TURN))

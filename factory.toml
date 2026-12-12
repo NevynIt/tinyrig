@@ -26,7 +26,6 @@ interval_minutes = 30
 enabled = true
 pacing = "linear"
 remaining_at_reset = 0
-tolerance = 4
 max_concurrent = 3
 auto_redeem_reset = false
 

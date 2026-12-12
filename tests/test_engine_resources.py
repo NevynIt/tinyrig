@@ -116,6 +116,39 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
     assert status({}, override=True)["reason"] == "reset target requires fresh telemetry"
 
 
+def test_pacing_keeps_turns_queued_until_the_visible_plan_exceeds_usage(tmp_path):
+    async def verify():
+        clock = Clock()
+        engine = Engine(project(), tmp_path / "visible-plan.db", clock)
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+
+        async def set_plan(percent):
+            engine.emit("account/rateLimits/updated", {"rateLimits": {"primary": {
+                "usedPercent": 6, "windowDurationMins": 10080, "resetsAt": clock.now + WEEK * (1 - percent / 100),
+            }}})
+            await engine.step()
+            return engine.budget()
+
+        try:
+            message = await engine.dispatch("inbox.send", {"body": "Check the example."})
+            for raw_plan, visible_plan in ((5.2, 5.2), (6.01, 6)):
+                status = await set_plan(raw_plan)
+                assert status["used_percent"] == 6 and status["ideal_used_percent"] == visible_plan
+                assert status["available_now_percent"] == 0 and not status["discretionary"]
+                assert engine.store.message(message["id"])["state"] == "queued"
+                assert not runtime.turns
+
+            status = await set_plan(6.4)
+            assert status["ideal_used_percent"] == 6.4
+            assert status["available_now_percent"] == 0.4 and status["discretionary"]
+            assert engine.store.message(message["id"])["state"] == "delivered"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_concurrency_respects_the_reset_reserve_and_shorter_window():
     clock = Clock()
     policy = BudgetPolicy(max_concurrent=5)
@@ -152,13 +185,13 @@ def test_turns_scale_with_allowance_without_interrupting_work(tmp_path):
         try:
             for seat in ("strategist", "project_manager", "formatter", "normalizer", "builder"):
                 await engine.dispatch("message.send", {"recipient": seat, "body": "Check the example."})
-            await observe(53)
+            await observe(49)
             assert len(runtime.turns) == engine.budget()["max_concurrent"] == 1
 
             await observe(30)
             assert len(runtime.turns) == engine.budget()["max_concurrent"] == 3
             running = list(runtime.turns)
-            await observe(53)
+            await observe(49)
             assert engine.budget()["max_concurrent"] == 1
             assert engine.occupied_turn_slots() == len(runtime.turns) == 3
 

@@ -67,12 +67,13 @@ def config_files(tmp_path):
     return factory, project
 
 
-def test_legacy_allowance_floor_is_ignored(config_files):
+def test_legacy_allowance_settings_are_ignored(config_files):
     _, project = config_files
-    project.write_text(PROJECT + "\n[budget]\nminimum_remaining = 20\nremaining_at_reset = 6\n")
+    project.write_text(PROJECT + "\n[budget]\nminimum_remaining = 20\ntolerance = 4\nremaining_at_reset = 6\n")
     budget = load(*config_files).budget
     assert budget.remaining_at_reset == 6
     assert not hasattr(budget, "minimum_remaining")
+    assert not hasattr(budget, "tolerance")
 
 
 def test_compiles_role_and_provenance(config_files):

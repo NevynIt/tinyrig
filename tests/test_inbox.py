@@ -70,7 +70,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
                 }
             if operation in {"budget.status", "budget.dial"}:
                 return {"speed_position": details.get("speed", 50), "reason": "stopped by operator",
-                        "remaining_percent": 57, "reset_credits": ["private"]}
+                        "remaining_percent": 57, "used_percent": 43, "reset_credits": ["private"]}
             messages.extend(
                 [
                     {"id": 1, "sender": "human", "body": details["body"], "timestamp": 1.0},
@@ -117,7 +117,8 @@ def test_authenticated_inbox_exchanges_messages_with_router():
 
             origin = {"Origin": str(client.make_url("/").origin())}
             status = await client.get("/budget", headers=AUTH)
-            assert "reset_credits" not in await status.json()
+            budget = await status.json()
+            assert budget["used_percent"] == 43 and "reset_credits" not in budget
             assert (await client.post("/budget", json={"speed": 0}, headers=AUTH)).status == 403
             assert (await client.post("/budget", json={"speed": 0}, headers=origin)).status == 401
             tuned = await client.post("/budget", json={"speed": 0}, headers=AUTH | origin)

@@ -128,7 +128,6 @@ class BudgetPolicy:
     enabled: bool = True
     pacing: str = "linear"
     remaining_at_reset: float = 0
-    tolerance: float = 4
     max_concurrent: int = 3
     auto_redeem_reset: bool = False
 
@@ -498,7 +497,7 @@ def load(factory_path: Path, project_path: Path) -> Project:
     legacy_context = {"warning_threshold", "rotation_threshold", "checkpoint_threshold"}
     table(factory.get("context", {}), "factory context", legacy_context)
     table(definition.get("context", {}), "project context", legacy_context)
-    budget = policy(factory, definition, "budget", BudgetPolicy(), legacy=("minimum_remaining",))
+    budget = policy(factory, definition, "budget", BudgetPolicy(), legacy=("minimum_remaining", "tolerance"))
     if budget["pacing"] != "linear" or budget["auto_redeem_reset"] is not False:
         raise ValueError("only linear budget pacing and manual account resets are supported")
     return Project(
@@ -507,6 +506,5 @@ def load(factory_path: Path, project_path: Path) -> Project:
         WatchdogPolicy(number(watchdog["interval_minutes"], "watchdog.interval_minutes", 0.01, 1440)),
         BudgetPolicy(enabled=boolean(budget["enabled"], "budget.enabled"),
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
-                     tolerance=number(budget["tolerance"], "budget.tolerance", 0, 25),
                      max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16)),
     )
