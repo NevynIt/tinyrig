@@ -7,6 +7,7 @@ from . import operations
 from .codex import CodexError
 
 RECHECK_SECONDS = 20
+CAPACITY_RETRY_SECONDS = 30
 ACTIVE_CHECK_SECONDS = 60
 CHECK_TIMEOUT_SECONDS = 10
 
@@ -41,6 +42,10 @@ class Sessions:
 
     def forget(self, thread):
         self.bound.discard(thread)
+
+    def defer_capacity(self, thread):
+        self.forget(thread)
+        self.after[thread, None] = self.now() + CAPACITY_RETRY_SECONDS
 
     def bind(self, thread):
         self.bound.add(thread)

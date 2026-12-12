@@ -87,6 +87,44 @@ def test_compaction_override_is_scoped_to_api_key_threads(tmp_path, auth_mode):
         assert "model_auto_compact_token_limit" not in config
 
 
+def test_warm_resume_requires_the_same_seat_and_a_terminal_receipt(tmp_path):
+    async def verify():
+        builder = seat("builder")
+        runtime = codex.CodexRuntime(tmp_path / "codex", tmp_path / "seats", {"builder": builder}, None, None)
+        response = {
+            "thread": {"id": "builder-thread", "status": {"type": "systemError"}},
+            "activePermissionProfile": {"id": "tinyrig-write-builder", "extends": None},
+            "approvalPolicy": "never",
+            "instructionSources": [],
+            "cwd": str(runtime.cwd / "builder"),
+        }
+        receipt = {"id": "previous", "status": "inProgress"}
+        calls = []
+
+        async def rpc(method, args):
+            calls.append((method, args))
+            if method == "thread/resume":
+                return response
+            if method == "thread/turns/list":
+                return {"data": [receipt]}
+            return {"turn": {"id": "read-only-turn"}}
+
+        runtime._call = rpc
+        with pytest.raises(codex.CodexError, match="did not apply"):
+            await runtime.resume(builder, "builder-thread")
+        runtime._seat_by_thread["builder-thread"] = "builder"
+        assert await runtime.resume(builder, "builder-thread") == "systemError"
+        receipt["status"] = "failed"
+        assert await runtime.resume(builder, "builder-thread") == "idle"
+        assert await runtime.turn(builder, "builder-thread", "Read only.", writable=False) == "read-only-turn"
+        assert calls[-1][1]["permissions"] == "tinyrig-read-builder"
+        response["activePermissionProfile"]["id"] = "tinyrig-write-other"
+        with pytest.raises(codex.CodexError, match="did not apply"):
+            await runtime.resume(builder, "builder-thread")
+
+    asyncio.run(verify())
+
+
 @pytest.mark.skipif(
     not os.environ.get("TINYRIG_NATIVE_PROBE") or shutil.which("codex") is None,
     reason="set TINYRIG_NATIVE_PROBE=1 to run the installed Codex against a local test provider",

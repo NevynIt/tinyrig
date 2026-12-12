@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 LOG = logging.getLogger(__name__)
 RPC_TIMEOUT = 30
 MAX_LINE = 16 * 1024 * 1024
+TERMINAL_TURN_STATES = {"completed", "failed", "interrupted"}
 _DISABLED_FEATURES = (
     "apps", "artifact", "auth_elicitation", "browser_use", "browser_use_external",
     "catalog_apps_instructions", "code_mode", "computer_use", "daemon_auto_start",
@@ -290,16 +291,21 @@ class CodexRuntime:
             params["config"]["model_auto_compact_token_limit"] = 180_000
         return params
 
-    def _bind(self, seat: SeatSpec, response: dict) -> dict:
+    def _bind(self, seat: SeatSpec, response: dict, *, resuming: bool = False) -> dict:
         profile = response.get("activePermissionProfile") or {}
+        thread = response["thread"]
+        allowed = {_profile(seat, writable=False)}
+        if resuming and self._seat_by_thread.get(thread["id"]) == seat.name:
+            # Warm resume can report the last turn's profile. The next turn sets its own.
+            allowed.add(_profile(seat, writable=True))
         if (
-            profile.get("id") != _profile(seat, writable=False)
+            profile.get("id") not in allowed
+            or profile.get("extends") is not None
             or response.get("approvalPolicy") != "never"
             or response.get("instructionSources") != []
             or response.get("cwd") != str(self.cwd / seat.name)
         ):
             raise CodexError(f"Codex did not apply the TinyRig configuration for {seat.name}")
-        thread = response["thread"]
         self._seat_by_thread[thread["id"]] = seat.name
         return thread
 
@@ -357,7 +363,7 @@ class CodexRuntime:
     async def turn_receipt(self, thread: str, turn: str) -> dict | None:
         turns, _ = await self.turn_page(thread, None, 4)
         return next((entry for entry in turns if entry.get("id") == turn
-                     and entry.get("status") in {"completed", "failed", "interrupted"}), None)
+                     and entry.get("status") in TERMINAL_TURN_STATES), None)
 
     async def resume(self, seat: SeatSpec, thread: str) -> str:
         try:
@@ -370,7 +376,12 @@ class CodexRuntime:
             raise
         if response["thread"]["id"] != thread:
             raise CodexError("Codex resumed a different thread")
-        return self._bind(seat, response)["status"]["type"]
+        status = self._bind(seat, response, resuming=True)["status"]["type"]
+        if status == "systemError":
+            turns, _ = await self.turn_page(thread, None, 1)
+            if turns and turns[0].get("status") in TERMINAL_TURN_STATES:
+                return "idle"
+        return status
 
     async def turn(self, seat: SeatSpec, thread: str, text: str, *, writable: bool = True) -> str:
         if self._seat_by_thread.get(thread) != seat.name:

@@ -235,6 +235,12 @@ class Engine:
                 )
                 self.store.save_setting("watchdog_reminded", now)
 
+    def capacity_wait(self, thread, error):
+        if "model is at capacity" in error.casefold():
+            self.sessions.defer_capacity(thread)
+            return f"Codex model at capacity. Rechecking in {sessions.CAPACITY_RETRY_SECONDS} seconds."
+        return None
+
     def seat_status(self, name):
         row = dict(self.seat(name))
         row["stopped"] = bool(row["stopped"])
@@ -531,7 +537,8 @@ class Engine:
             self.sessions.forget(thread)
             if exc.code is None:
                 self.sessions.check_connection(self.runtime)
-            self.set_state(name, "error", str(exc))
+            cooldown = self.capacity_wait(thread, str(exc))
+            self.set_state(name, "recovering" if cooldown else "error", cooldown or str(exc))
             if provider_blocked(str(exc)):
                 self.isolate_blocked_session(row, message)
                 await self.archive(thread)
@@ -730,11 +737,15 @@ class Engine:
                 if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
                     answer = item.get("text", "")
                     break
+        cooldown = self.capacity_wait(thread, error) if not completed and not row["stopped"] else None
         with self.db:
             available = completed or not provider_blocked(error)
-            state = "offline" if row["stopped"] else "idle" if available else "error"
+            state = "recovering" if cooldown else "idle" if available else "error"
+            if row["stopped"]:
+                state = "offline"
+            detail = cooldown or (None if available else error)
             self.db.execute("UPDATE seats SET active_turn=NULL,state=?,error=? WHERE name=?",
-                            (state, None if available else error, name))
+                            (state, detail, name))
             if message:
                 self.db.execute("UPDATE messages SET state=?,error=? WHERE id=?",
                                 ("processed" if completed else "failed", None if completed else error, message["id"]))
