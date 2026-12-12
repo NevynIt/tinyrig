@@ -137,7 +137,7 @@ class Store:
         # A promoted message lends its priority to earlier messages on the same route.
         return self.db.execute("""
             WITH pending AS (
-                SELECT id, recipient, forced_at, MIN(id) OVER (PARTITION BY sender, recipient) AS first_id,
+                SELECT id, sender, recipient, forced_at, MIN(id) OVER (PARTITION BY sender, recipient) AS first_id,
                     MAX(queue_priority) OVER (
                         PARTITION BY sender, recipient ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
                     ) AS priority
@@ -146,7 +146,6 @@ class Store:
             )
             SELECT *, forced_at IS NOT NULL AND id=first_id AS forced
             FROM pending
-            ORDER BY forced DESC, CASE WHEN forced THEN forced_at END, priority DESC, id
         """, (recipient, recipient)).fetchall()
 
     def reorder_queue(self, ids):

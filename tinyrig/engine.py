@@ -20,6 +20,7 @@ LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
 POLL_LIMITS_SECONDS = 60
 TURN_PENDING = "starting"
+CHECKING_THREAD = "Checking Codex thread before delivery"
 ADMIN = "human"
 
 def provider_blocked(error: str | None) -> bool:
@@ -391,7 +392,7 @@ class Engine:
             return True
         if self.sessions.schedule(self.runtime, self.project.seats[row["name"]], row["thread"]):
             if row["state"] != "recovering":
-                self.set_state(row["name"], "recovering", "Checking Codex thread before delivery")
+                self.set_state(row["name"], "recovering", CHECKING_THREAD)
         return False
 
     async def activate(self, name: str):
@@ -452,18 +453,28 @@ class Engine:
 
     def delivery_order(self, name, entry):
         forced = bool(entry and entry["forced"])
+        operator_inbox = bool(entry and entry["sender"] == ADMIN and name == self.project.inbox_seat)
         seat = self.project.seats.get(name)
-        return (not forced, entry["forced_at"] if forced else 0,
+        return (not forced, entry["forced_at"] if forced else 0, not operator_inbox,
                 -entry["priority"] if entry else 0, -seat.priority if seat else 0,
                 entry["id"] if entry else float("inf"))
+
+    def ordered_queue(self, seat=None):
+        return sorted(self.store.queue_order(seat), key=lambda row: self.delivery_order(row["recipient"], row))
+
+    def preparing_delivery(self, row):
+        # Give the first session check one slot until it answers or times out. Recovery retries can wait.
+        return (self.sessions.checking(row["thread"])
+                and (row["state"] not in {"error", "recovering"} or row["error"] == CHECKING_THREAD))
 
     async def deliver(self) -> None:
         if self.now() < self.drain_until:
             return
         budget = self.budget()
         busy = self.occupied_turn_slots()
+        reserved = 0
         heads = {}
-        for message in self.store.queue_order():
+        for message in self.ordered_queue():
             heads.setdefault(message["recipient"], message)
         for name in sorted(self.project.seats, key=lambda seat: self.delivery_order(seat, heads.get(seat))):
             row = self.store.seat(name)
@@ -479,7 +490,7 @@ class Engine:
                 continue
             if row["state"] == "budget-paused":
                 self.set_state(name, "idle" if row["thread"] else "not-started")
-            if busy >= self.turn_slot_limit(budget, force):
+            if busy + reserved >= self.turn_slot_limit(budget, force):
                 continue
             if rotation and rotation["phase"] in {"handover", "successor"}:
                 continue
@@ -489,8 +500,11 @@ class Engine:
                 elif await self.prepare_seat(row):
                     busy += await self.request_handover(name)
                 continue
-            if name in heads and await self.prepare_seat(row):
-                busy += await self.delivery_turn(name, self.store.message(heads[name]["id"]))
+            if name in heads:
+                if await self.prepare_seat(row):
+                    busy += await self.delivery_turn(name, self.store.message(heads[name]["id"]))
+                elif self.preparing_delivery(row):
+                    reserved += 1
 
     def quiesce(self, *, seconds=15):
         self.drain_until = self.now() + seconds if seconds else 0
@@ -858,8 +872,7 @@ class Engine:
     def queue_page(self, args, seat=None):
         limit = integer(args.get("limit", 20), "queue page size", 1, 50)
         offset = integer(args.get("offset", 0), "queue offset", 0, (1 << 63) - 1)
-        order = self.store.queue_order(seat)
-        order.sort(key=lambda row: self.delivery_order(row["recipient"], row))
+        order = self.ordered_queue(seat)
         budget, busy = self.budget(), self.occupied_turn_slots()
         states, queued = {}, []
         for entry in order[offset:offset + limit]:
@@ -931,7 +944,7 @@ class Engine:
         for message_id in ids:
             self.queue_message(message_id)
         self.store.reorder_queue(ids)
-        return {"order": [row["id"] for row in self.store.queue_order() if row["priority"] > 0][:100]}
+        return {"order": [row["id"] for row in self.ordered_queue() if row["priority"] > 0][:100]}
 
     async def interrupt_for_message(self, args, actor):
         message = self.queue_message(args["id"])
@@ -966,7 +979,7 @@ class Engine:
                             (f"Interrupted by {actor} to prioritize message {message['id']}",
                              victim["thread"], victim["active_turn"]))
         return {"interrupt_requested": True, "seat": victim["name"], "promoted": message["id"],
-                "next_for_recipient": self.store.queue_order(recipient["name"])[0]["id"]}
+                "next_for_recipient": self.ordered_queue(recipient["name"])[0]["id"]}
 
     def standing_authorizations(self, op, args, actor):
         if op == "standing.set":

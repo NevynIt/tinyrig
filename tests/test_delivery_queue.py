@@ -43,6 +43,48 @@ def test_seat_priority_applies_when_a_turn_slot_frees(tmp_path):
     asyncio.run(verify())
 
 
+def test_operator_inbox_leads_promoted_work_without_bypassing_pacing(tmp_path):
+    async def verify():
+        factory = project()
+        factory = replace(factory, budget=replace(factory.budget, max_concurrent=1))
+        engine = Engine(factory, tmp_path / "queue.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            active = await send(engine, "formatter", "Already working")
+            await engine.step()
+            with engine.db:
+                builder = engine.store.enqueue("project_manager", "builder", "Promoted team work")
+                peer = engine.store.enqueue("architect", "strategist", "Promoted peer note")
+            first = await engine.dispatch("inbox.send", {"body": "Operator question"})
+            second = await engine.dispatch("inbox.send", {"body": "Operator follow-up"})
+            await engine.dispatch("queue.reorder", {"ids": [builder["id"], peer["id"], second["id"]]})
+            page = await engine.dispatch("inbox.queue", {})
+            expected = [first, second, builder, peer]
+            assert [row["id"] for row in page["queued"]] == [row["id"] for row in expected]
+
+            await engine.step()
+            assert len(runtime.turns) == 1
+            assert engine.store.message(active["id"])["state"] == "delivered"
+            await engine.dispatch("budget.dial", {"speed": 0})
+            _, thread, turn, _, _ = runtime.turns[-1]
+            await runtime.complete(thread, turn)
+            await engine.step()
+            assert len(runtime.turns) == 1
+            await engine.dispatch("budget.resume", {})
+
+            for message in expected:
+                await engine.step()
+                receipt = engine.store.message(message["id"])
+                assert receipt["state"] == "delivered"
+                assert receipt["turn"] == runtime.turns[-1][2]
+                await runtime.complete(receipt["thread"], receipt["turn"])
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_queue_access_cancellation_and_sender_order_survive_restart(tmp_path):
     async def verify():
         factory = project()
@@ -113,7 +155,7 @@ def test_pm_can_interrupt_a_turn_for_urgent_messages_within_pacing(tmp_path, rec
             with engine.db:
                 first = engine.store.enqueue("normalizer", recipient, "Earlier on the same route")
                 second = engine.store.enqueue("normalizer", recipient, "Urgent")
-            unrelated = await send(engine, "strategist", "A later question")
+                unrelated = engine.store.enqueue("architect", "strategist", "A later question")
             await engine.dispatch("budget.pause", {})
             with pytest.raises(ValueError, match="waiting on budget"):
                 await call(engine, "project_manager", "interrupt", id=second["id"], seat="formatter")
