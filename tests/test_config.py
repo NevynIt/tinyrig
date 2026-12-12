@@ -109,6 +109,14 @@ def test_compiles_role_and_provenance(config_files):
     assert compiled["runtime_context"]
 
 
+def test_project_can_set_seat_priority(config_files):
+    _, path = config_files
+    path.write_text(PROJECT.replace('module = "modules/a"', 'module = "modules/a"\npriority = 45'))
+    seats = load(*config_files).seats
+    assert seats["alpha"].priority == 45 and seats["beta"].priority == 0
+    assert seats["strategist"].priority == 30 and seats["project_manager"].priority == 10
+
+
 def test_project_can_narrow_permissions(config_files):
     factory, path = config_files
     path.write_text(PROJECT.replace('module = "modules/a"', '''

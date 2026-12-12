@@ -708,13 +708,13 @@ def test_curve_resumes_all_queued_turns_without_watchdog_tick(tmp_path):
             with engine.db:
                 engine.store.save_setting("allowance", allowance | {"observed_at": clock.now})
             await engine.step()
-            assert [entry[0] for entry in runtime.turns] == ["formatter"]
+            assert [entry[0] for entry in runtime.turns] == ["strategist"]
 
             clock.now += WEEK * .05
             with engine.db:
                 engine.store.save_setting("allowance", allowance | {"observed_at": clock.now})
             await engine.step()
-            assert [entry[0] for entry in runtime.turns] == ["formatter", "strategist", "project_manager"]
+            assert [entry[0] for entry in runtime.turns] == ["strategist", "project_manager", "formatter"]
             assert engine.store.message(peer["id"])["state"] == "delivered"
         finally:
             await engine.close()

@@ -60,7 +60,7 @@ the runtime's read-only snapshot and why work is waiting. The operator controls 
 override applies to the project's queue. The target set by the operator and
 the provider account limits still apply. When asked who is working, check the current seat list and
 use task details when a turn is linked to a task. Distinguish active turns from
-pending assignments. Read tinyrig_operator_guide with the skill tool when asked
+pending messages. You can inspect any seat’s delivery queue. Read tinyrig_operator_guide with the skill tool when asked
 how to use TinyRig from Inbox or the command line."""
 MANAGER_PROTOCOL = """Keep ownership of the next action when work stalls. Give
 a prerequisite the team can resolve a seat, and advance work that can proceed.
@@ -71,14 +71,16 @@ a blocker or follow-up. Close tasks overtaken by events with a short reason.
 Check the declared seats and their capabilities when a blocker crosses an
 assignment boundary. An Environment seat can prepare shared development tools.
 When progress needs a capability or operator action outside the team, make the
-request visible through the Strategist."""
+request visible through the Strategist. Inspect any seat’s queue when delivery
+matters. You can cancel superseded messages, move urgent messages forward, or
+interrupt a turn when the new message is worth the lost continuity."""
 TEMPLATE_FIELDS = {
     "parameters", "base_prompt", "fragments", "skills", "capabilities", "read",
     "write", "web_search", "model", "models", "effort", "max_effort",
 }
 SEAT_FIELDS = {
     "template", "instructions", "skills", "capabilities", "read", "write",
-    "web_search", "model", "effort", "network_domains",
+    "web_search", "model", "effort", "network_domains", "priority",
 }
 
 
@@ -112,6 +114,7 @@ class SeatSpec:
     text_only_root: Path | None = None
     network_domains: tuple[str, ...] = ()
     inbox_contact: bool = False
+    priority: int = 0
 
     @property
     def shell(self) -> bool:
@@ -158,6 +161,7 @@ class Project:
         return {
             "seat": seat.name,
             "template": seat.template,
+            "priority": seat.priority,
             "parameters": seat.parameters,
             "base_prompt": seat.prompt,
             "prompt_layers": [vars(layer) for layer in seat.prompt_layers],
@@ -382,12 +386,16 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
                        "Verify the result before reporting it ready."),) if "environment_setup" in capabilities else ()),
         PromptLayer("tinyrig.routing_protocol", routing),
     )
+    inbox_contact = name == project.get("inbox_seat", "strategist")
+    manager = name == project.get("manager_seat", "project_manager")
+    default_priority = 30 if inbox_contact else 10 if manager else 20 if template_name == "architect" else 0
     return SeatSpec(
         name, template_name, "\n\n".join(layer.text for layer in layers),
         seat_skills, capabilities,
         grants["read"], grants["write"], use_web, model, effort, parameters, layers,
         text_only_root=repository if repository in grants["read"] else None, network_domains=domains,
-        inbox_contact=name == project.get("inbox_seat", "strategist"),
+        inbox_contact=inbox_contact,
+        priority=integer(instance.get("priority", default_priority), f"{label}.priority", -100, 100),
     )
 
 

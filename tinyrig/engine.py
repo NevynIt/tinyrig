@@ -440,25 +440,26 @@ class Engine:
             return "All turn slots are in use"
         return "Ready for delivery"
 
+    def delivery_order(self, name, entry):
+        return (-entry["priority"] if entry else 0, -self.project.seats[name].priority,
+                entry["id"] if entry else float("inf"))
+
     async def deliver(self) -> None:
         if self.now() < self.drain_until:
             return
         budget = self.budget()
         busy = self.occupied_turn_slots()
-        heads = self.db.execute("""
-            SELECT recipient, MIN(id) AS first_id FROM messages
-            WHERE state='queued' GROUP BY recipient
-        """).fetchall()
-        queue_order = {row["recipient"]: row["first_id"] for row in heads}
-        names = sorted(self.project.seats, key=lambda seat: queue_order.get(seat, float("inf")))
-        for name in names:
+        heads = {}
+        for message in self.store.queue_order():
+            heads.setdefault(message["recipient"], message)
+        for name in sorted(self.project.seats, key=lambda seat: self.delivery_order(seat, heads.get(seat))):
             row = self.store.seat(name)
             if row["stopped"] or row["active_turn"]:
                 continue
             rotation = self.store.rotation(name)
             waiting_rotation = rotation and rotation["phase"] in {"pending", "starting-successor"}
             if not budget["discretionary"]:
-                if (name in queue_order or waiting_rotation) and row["state"] not in {"error", "recovering"}:
+                if (name in heads or waiting_rotation) and row["state"] not in {"error", "recovering"}:
                     self.set_state(name, "budget-paused", budget["reason"])
                 continue
             if row["state"] == "budget-paused":
@@ -473,8 +474,8 @@ class Engine:
                 elif await self.prepare_seat(row):
                     busy += await self.request_handover(name)
                 continue
-            if name in queue_order and await self.prepare_seat(row):
-                busy += await self.delivery_turn(name, self.store.message(queue_order[name]))
+            if name in heads and await self.prepare_seat(row):
+                busy += await self.delivery_turn(name, self.store.message(heads[name]["id"]))
 
     def quiesce(self, *, seconds=15):
         self.drain_until = self.now() + seconds if seconds else 0
@@ -722,6 +723,8 @@ class Engine:
         message = self.db.execute("SELECT * FROM messages WHERE thread=? AND turn=?", key).fetchone()
         completed = turn.get("status") == "completed"
         error = (turn.get("error") or {}).get("message") or turn.get("status", "unknown")
+        if message and turn.get("status") == "interrupted" and message["error"]:
+            error = message["error"]
         if completed and not answer:
             for item in reversed(turn.get("items") or []):
                 if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
@@ -786,7 +789,7 @@ class Engine:
             rotation = self.store.rotation(actor)
             if rotation and rotation["phase"] == "handover" and op not in {
                 "context.handover", "skill.read", "file.read", "file.list", "task.show", "task.list", "objective.list",
-                "shared.read", "shared.list", "standing.show",
+                "shared.read", "shared.list", "standing.show", "queue.list",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
             if self.extensions is not None and op in self.extensions.long_operations:
@@ -831,6 +834,85 @@ class Engine:
             self.tasks.get_task(task_id)
         with self.db:
             return self.store.enqueue(actor, recipient, body, task_id, kind=kind)
+
+    def queue_list(self, args):
+        name = args["seat"]
+        seat = self.seat_status(name)
+        limit = integer(args.get("limit", 20), "queue page size", 1, 50)
+        offset = integer(args.get("offset", 0), "queue offset", 0, (1 << 63) - 1)
+        order = self.store.queue_order(name)
+        budget, busy = self.budget(), self.occupied_turn_slots()
+        queued = []
+        for entry in order[offset:offset + limit]:
+            message = self.store.message(entry["id"])
+            queued.append(message | {"effective_priority": entry["priority"],
+                                     "delivery_wait": self.delivery_wait(message, seat, budget, busy)})
+        active = self.db.execute(
+            "SELECT * FROM messages WHERE thread=? AND turn=?", (seat["thread"], seat["active_turn"]),
+        ).fetchone()
+        held = [dict(row) for row in self.db.execute("""
+            SELECT id,sender,error FROM messages WHERE recipient=? AND state='held' ORDER BY id LIMIT 20
+        """, (name,))]
+        return {"seat": name, "priority": self.project.seats[name].priority, "state": seat["state"],
+                "active": dict(active) if active else None, "queued": queued, "held": held,
+                "next_offset": offset + limit if offset + limit < len(order) else None}
+
+    def queue_message(self, message_id, *, states=("queued",)):
+        message = self.store.message(integer(message_id, "message ID", 1, (1 << 63) - 1))
+        if message["state"] not in states:
+            raise ValueError(f"Message {message_id} is {message['state']}. Choose a waiting delivery.")
+        return message
+
+    def change_queue(self, op, args, actor):
+        if op == "queue.cancel":
+            message = self.queue_message(args["id"], states=("queued", "held"))
+            reason = self.message_body(args["reason"])
+            with self.db:
+                self.db.execute("UPDATE messages SET state='cancelled', error=? WHERE id=?",
+                                (f"Cancelled by {actor}: {reason}", message["id"]))
+            return {"id": message["id"], "state": "cancelled", "reason": reason}
+        ids = args["ids"]
+        if not 1 <= len(ids) <= 100 or len(ids) != len(set(ids)):
+            raise ValueError("Provide 1 to 100 distinct queued message IDs")
+        for message_id in ids:
+            self.queue_message(message_id)
+        self.store.reorder_queue(ids)
+        return {"order": [row["id"] for row in self.store.queue_order() if row["priority"] > 0][:100]}
+
+    async def interrupt_for_message(self, args, actor):
+        message = self.queue_message(args["id"])
+        recipient = self.seat(message["recipient"])
+        victim = self.seat(args.get("seat", recipient["name"]))
+        if actor == victim["name"]:
+            raise ValueError("Finish your current turn to free its slot")
+        if not self.connected:
+            raise ValueError("Codex is disconnected")
+        budget = self.budget()
+        if not budget["discretionary"]:
+            raise ValueError(f"New turns are waiting on budget: {budget['reason']}")
+        if recipient["stopped"] or recipient["state"] in {"error", "recovering"}:
+            raise ValueError("The recipient is unavailable")
+        if not victim["thread"] or victim["active_turn"] in {None, TURN_PENDING} or victim["stopped"]:
+            raise ValueError("Choose a seat with an active turn")
+        for name in {recipient["name"], victim["name"]}:
+            rotation = self.store.rotation(name)
+            if rotation and rotation["phase"] != "failed":
+                raise ValueError("Wait for the seat handover to finish")
+        if (recipient["name"] != victim["name"]
+                and (recipient["active_turn"] or self.occupied_turn_slots() != budget["max_concurrent"])):
+            raise ValueError("Interrupt the recipient itself, or choose one active seat when all turn slots are in use")
+        self.store.reorder_queue([message["id"]])
+        try:
+            await self.runtime.interrupt(victim["thread"], victim["active_turn"])
+        except CodexError as exc:
+            self.wake.set()
+            return {"interrupt_requested": False, "promoted": message["id"], "error": str(exc)}
+        with self.db:
+            self.db.execute("UPDATE messages SET error=? WHERE thread=? AND turn=? AND state='delivered'",
+                            (f"Interrupted by {actor} to prioritize message {message['id']}",
+                             victim["thread"], victim["active_turn"]))
+        return {"interrupt_requested": True, "seat": victim["name"], "promoted": message["id"],
+                "next_for_recipient": self.store.queue_order(recipient["name"])[0]["id"]}
 
     def standing_authorizations(self, op, args, actor):
         if op == "standing.set":
@@ -1027,7 +1109,8 @@ class Engine:
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)
             case "seat.list":
-                return [self.seat_status(seat.name) | {"template": seat.template, "capabilities": sorted(seat.capabilities)}
+                return [self.seat_status(seat.name) | {"template": seat.template, "priority": seat.priority,
+                                                     "capabilities": sorted(seat.capabilities)}
                         for seat in self.project.seats.values()]
             case "context.status":
                 return [self.seat_status(seat) for seat in self.project.seats]
@@ -1056,6 +1139,16 @@ class Engine:
                 return {"body": standing.read(self.state), "max_bytes": standing.MAX_BYTES}
             case "standing.set" | "standing.source":
                 return self.standing_authorizations(op, args, actor)
+            case "queue.list":
+                if actor not in {ADMIN, self.project.inbox_seat, self.project.manager_seat}:
+                    raise ValueError("Only the operator, Strategist or Project Manager can inspect any seat’s queue")
+                return self.queue_list(args)
+            case "queue.cancel" | "queue.reorder" | "queue.interrupt":
+                if actor not in {ADMIN, self.project.manager_seat}:
+                    raise ValueError("Only the Project Manager or operator can change the queue")
+                if op == "queue.interrupt":
+                    return await self.interrupt_for_message(args, actor)
+                return self.change_queue(op, args, actor)
             case "message.list":
                 seat = self.seat_status(name)
                 budget = self.budget()

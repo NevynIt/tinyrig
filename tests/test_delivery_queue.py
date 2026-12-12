@@ -1,0 +1,196 @@
+import asyncio
+import os
+import shutil
+from dataclasses import replace
+
+import pytest
+
+from test_engine_resources import Clock, Runtime, project
+from tinyrig.codex import CodexRuntime
+from tinyrig.engine import Engine
+from tinyrig.operations import native_tools
+
+
+def send(engine, recipient, body):
+    return engine.dispatch("message.send", {"recipient": recipient, "body": body})
+
+
+async def call(engine, actor, tool, **args):
+    seat = engine.seat_status(actor)
+    return await engine.tool(seat["thread"], f"tinyrig_queue_{tool}", args, seat["active_turn"])
+
+
+def test_seat_priority_applies_when_a_turn_slot_frees(tmp_path):
+    async def verify():
+        factory = project()
+        factory = replace(factory, budget=replace(factory.budget, max_concurrent=1))
+        engine = Engine(factory, tmp_path / "queue.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            for name in ("builder", "project_manager", "architect", "strategist"):
+                await send(engine, name, name)
+            expected = ["strategist", "architect", "project_manager", "builder"]
+            for name in expected:
+                await engine.step()
+                seat, thread, turn, _, _ = runtime.turns[-1]
+                assert seat == name
+                await runtime.complete(thread, turn)
+            assert [entry[0] for entry in runtime.turns] == expected
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_queue_access_cancellation_and_sender_order_survive_restart(tmp_path):
+    async def verify():
+        factory = project()
+        db = tmp_path / "queue.db"
+        engine = Engine(factory, db, Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            tools = {seat: {tool["name"] for tool in native_tools(factory.seats[seat])}
+                     for seat in ("strategist", "project_manager", "builder")}
+            assert "tinyrig_queue_list" in tools["strategist"]
+            assert "tinyrig_queue_cancel" not in tools["strategist"]
+            assert {"tinyrig_queue_list", "tinyrig_queue_cancel", "tinyrig_queue_reorder",
+                    "tinyrig_queue_interrupt"} <= tools["project_manager"]
+            assert not any(name.startswith("tinyrig_queue_") for name in tools["builder"])
+            for name in tools:
+                await send(engine, name, "Look at the queue.")
+            await engine.step()
+            with engine.db:
+                first = engine.store.enqueue("architect", "formatter", "First")
+                other = engine.store.enqueue("normalizer", "formatter", "Other route")
+                second = engine.store.enqueue("architect", "formatter", "Second")
+            with pytest.raises(ValueError, match="unavailable"):
+                await call(engine, "builder", "list", seat="formatter")
+            with pytest.raises(ValueError, match="unavailable"):
+                await call(engine, "strategist", "cancel", id=other["id"], reason="Superseded")
+            with pytest.raises(ValueError, match="distinct"):
+                await call(engine, "project_manager", "reorder", ids=[second["id"], second["id"]])
+            with pytest.raises(ValueError, match="waiting delivery"):
+                await call(engine, "project_manager", "cancel", id=1, reason="Already in flight")
+
+            order = await call(engine, "project_manager", "reorder", ids=[second["id"], other["id"]])
+            assert order["order"] == [first["id"], second["id"], other["id"]]
+            view = await call(engine, "strategist", "list", seat="formatter", limit=1)
+            assert view["next_offset"] == 1 and view["queued"][0]["body"] == "First"
+            second_page = await call(engine, "project_manager", "list", seat="formatter", offset=1)
+            assert [entry["id"] for entry in second_page["queued"]] == [second["id"], other["id"]]
+            await call(engine, "project_manager", "cancel", id=other["id"], reason="Superseded")
+            receipt = engine.store.message(other["id"])
+            assert receipt["state"] == "cancelled" and receipt["body"] == "Other route"
+            assert "project_manager: Superseded" in receipt["error"]
+        finally:
+            await engine.close()
+
+        restarted = Engine(factory, db, Clock())
+        try:
+            queue = await restarted.dispatch("queue.list", {"seat": "formatter"})
+            assert [entry["id"] for entry in queue["queued"]] == [first["id"], second["id"]]
+            assert restarted.store.message(other["id"])["state"] == "cancelled"
+        finally:
+            await restarted.close()
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("recipient", ["formatter", "architect"])
+def test_pm_can_interrupt_a_turn_for_urgent_messages_within_pacing(tmp_path, recipient):
+    async def verify():
+        factory = project()
+        factory = replace(factory, budget=replace(factory.budget, max_concurrent=2))
+        engine = Engine(factory, tmp_path / "queue.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            working = await send(engine, "formatter", "Work in progress")
+            await send(engine, "project_manager", "Handle urgent news.")
+            await engine.step()
+            with engine.db:
+                first = engine.store.enqueue("normalizer", recipient, "Earlier on the same route")
+                second = engine.store.enqueue("normalizer", recipient, "Urgent")
+            unrelated = await send(engine, "strategist", "A later question")
+            await engine.dispatch("budget.pause", {})
+            with pytest.raises(ValueError, match="waiting on budget"):
+                await call(engine, "project_manager", "interrupt", id=second["id"], seat="formatter")
+            assert engine.seat_status("formatter")["active_turn"]
+            await engine.dispatch("budget.resume", {})
+            args = {"seat": "formatter"} if recipient != "formatter" else {}
+            result = await call(engine, "project_manager", "interrupt", id=second["id"], **args)
+            assert result["interrupt_requested"] and result["next_for_recipient"] == first["id"]
+            await engine.step()
+            assert engine.store.message(working["id"])["state"] == "failed"
+            assert f"prioritize message {second['id']}" in engine.store.message(working["id"])["error"]
+            assert engine.store.message(first["id"])["state"] == "delivered"
+            assert engine.store.message(unrelated["id"])["state"] == "queued"
+            seat = engine.seat_status(recipient)
+            await runtime.complete(seat["thread"], seat["active_turn"])
+            await engine.step()
+            assert engine.store.message(second["id"])["state"] == "delivered"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TINYRIG_NATIVE_PROBE") or shutil.which("codex") is None,
+    reason="set TINYRIG_NATIVE_PROBE=1 to run the installed Codex against a local test provider",
+)
+def test_native_project_manager_can_read_a_seats_queue(tmp_path, native_provider, monkeypatch):
+    native_provider.requires_openai_auth = True
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    called = False
+
+    def reply(_):
+        nonlocal called
+        tools = {item.get("name") for item in native_provider.captures[-1].get("tools", [])}
+        if called or "tinyrig_queue_list" not in tools:
+            return None
+        called = True
+        return {
+            "id": "function_1", "type": "function_call", "name": "tinyrig_queue_list",
+            "call_id": "read_queue", "arguments": '{"seat":"formatter"}', "status": "completed",
+        }
+
+    native_provider.response_item = reply
+
+    async def verify():
+        factory = project()
+        pm = factory.seats["project_manager"]
+        factory = replace(factory, budget=replace(factory.budget, max_concurrent=1),
+                          seats=factory.seats | {pm.name: replace(pm, model="gpt-5.3-codex")})
+        engine = Engine(factory, tmp_path / "queue.db", Clock())
+        completed = asyncio.Event()
+
+        def event(method, params):
+            engine.emit(method, params)
+            if method == "turn/completed":
+                completed.set()
+
+        runtime = CodexRuntime(tmp_path / "codex", tmp_path / "seats", factory.seats, event, engine.tool)
+        runtime.home.mkdir(mode=0o700)
+        (runtime.home / "auth.json").write_text('{"auth_mode":"apikey","OPENAI_API_KEY":"tinyrig-local-test-key"}')
+        await engine.open(runtime)
+        try:
+            await send(engine, "formatter", "Formatter queue canary.")
+            await send(engine, "project_manager", "Inspect the formatter queue.")
+            await engine.step()
+            await asyncio.wait_for(completed.wait(), 10)
+            assert called, [(list(payload), [(item.get("type"), item.get("name")) for item in payload.get("tools", [])])
+                            for payload in native_provider.captures]
+            provider_tools = [{item.get("name") for item in payload.get("tools", [])}
+                              for payload in native_provider.captures]
+            assert any({"tinyrig_queue_list", "tinyrig_queue_interrupt"} <= tools for tools in provider_tools)
+            result = next(item for payload in native_provider.captures for item in payload.get("input", [])
+                          if isinstance(item, dict) and item.get("call_id") == "read_queue"
+                          and item["type"] == "function_call_output")
+            assert "Formatter queue canary." in str(result["output"])
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())

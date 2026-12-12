@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS messages (
     task_id TEXT,
     timestamp REAL NOT NULL,
     kind TEXT NOT NULL,
+    queue_priority INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL DEFAULT 'queued',
     thread TEXT,
     turn TEXT,
@@ -70,6 +71,9 @@ class Store:
             if self.setting("project", identity) != identity:
                 raise ValueError("This state directory belongs to another project repository")
             self.save_setting("project", identity)
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
+            if "queue_priority" not in columns:
+                self.db.execute("ALTER TABLE messages ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 0")
             self.db.executemany("INSERT OR IGNORE INTO seats (name) VALUES (?)", [(seat,) for seat in seats])
 
     def setting(self, key: str, default=None):
@@ -125,6 +129,27 @@ class Store:
         return self.db.execute(
             "SELECT * FROM messages WHERE recipient=? AND state='queued' ORDER BY id", (name,),
         ).fetchall()
+
+    def queue_order(self, recipient=None):
+        # A promoted message lends its priority to earlier messages on the same route.
+        return self.db.execute("""
+            SELECT id, recipient, MAX(queue_priority) OVER (
+                PARTITION BY sender, recipient ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
+            ) AS priority
+            FROM messages
+            WHERE state='queued' AND (? IS NULL OR recipient=?)
+            ORDER BY priority DESC, id
+        """, (recipient, recipient)).fetchall()
+
+    def reorder_queue(self, ids):
+        prior = self.db.execute("""
+            SELECT id FROM messages WHERE state='queued' AND queue_priority > 0
+            ORDER BY queue_priority DESC, id
+        """)
+        order = list(dict.fromkeys([*ids, *(row["id"] for row in prior)]))
+        with self.db:
+            self.db.executemany("UPDATE messages SET queue_priority=? WHERE id=?",
+                                enumerate(reversed(order), start=1))
 
     def message(self, message_id):
         row = self.db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()

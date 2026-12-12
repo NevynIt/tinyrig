@@ -5,6 +5,7 @@ from .config import SeatSpec
 TEXT = {"type": "string"}
 INT = {"type": "integer"}
 TEXTS = {"type": "array", "items": TEXT}
+INTS = {"type": "array", "items": INT}
 HANDOVER_FIELDS = (
     "responsibilities", "decisions", "knowledge", "lessons", "open_tasks",
     "questions", "references", "next_action",
@@ -17,6 +18,17 @@ OPERATIONS = {
                                  {"packages": TEXTS}, {}),
     "message.send": ("message", "Send a message to a seat. The Strategist can also address the human. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
+    "queue.list": (None, "Inspect a seat’s active delivery and incoming queue. Results contain message IDs, bodies "
+                   "and wait reasons. Use next_offset to page.", {"seat": TEXT}, {"limit": INT, "offset": INT}),
+    "queue.reorder": ("task_manage", "Deliver the listed queued IDs first, in the requested order where possible. "
+                      "Earlier messages from the same sender to the same seat keep their place ahead of a promoted message.",
+                      {"ids": INTS}, {}),
+    "queue.cancel": ("task_manage", "Cancel a waiting delivery and retain its message and reason in history.",
+                     {"id": INT, "reason": TEXT}, {}),
+    "queue.interrupt": ("task_manage", "Promote a queued message and request interruption of the recipient’s active turn. "
+                        "If its seat is idle and slots are full, specify the active seat to free a slot. "
+                        "Earlier messages on the same route still go first and pacing still applies.",
+                        {"id": INT}, {"seat": TEXT}),
     "seat.list": ("message", "List declared seats, their capabilities, and their current activity and linked tasks.",
                   {}, {}),
     "objective.list": ("task_read", "List the human's explicitly approved objective IDs and scope.",
@@ -82,6 +94,8 @@ NATIVE_OPERATIONS = {"tinyrig_" + op.replace(".", "_").replace("-", "_"): op for
 def can_call(seat: SeatSpec, op: str) -> bool:
     if op not in OPERATIONS or (op == "skill.read" and not seat.skills):
         return False
+    if op == "queue.list":
+        return seat.inbox_contact or "task_manage" in seat.capabilities
     if op in {"standing.source", "standing.set"} and not seat.inbox_contact:
         return False
     if op == "task.update" and "task_manage" in seat.capabilities:
@@ -101,7 +115,9 @@ def arguments(op: str, values: dict) -> None:
         valid = {
             "string": lambda: isinstance(value, str),
             "integer": lambda: type(value) is int,
-            "array": lambda: isinstance(value, list) and all(isinstance(item, str) for item in value),
+            "array": lambda: isinstance(value, list) and all(
+                type(item) is (int if schema["items"] == INT else str) for item in value
+            ),
         }
         if not valid[schema["type"]]():
             raise ValueError(f"{op}: invalid {key}")

@@ -148,6 +148,21 @@ Every seat has a folder at `shared/SEAT` in the project state directory outside 
 
 The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
 
+### Seat priority and message queues
+
+When a turn slot opens, eligible messages for the Strategist go first, then Architect and Project Manager. Other seats use arrival order. Override a seat’s default with `priority` in its `[seats.NAME]` table. The defaults are 30, 20, 10 and 0 respectively.
+
+The Strategist and Project Manager can inspect any seat’s incoming queue and active delivery. The Project Manager and operator can promote or cancel waiting messages. Promoted messages take precedence over the default seat priorities. In each sender-to-recipient sequence, earlier waiting messages go first. Cancelling leaves the original message and reason in history.
+
+The PM can promote an urgent message and interrupt the recipient’s active turn. If that recipient is idle and the factory has filled its turn slots, the PM can name which active seat to interrupt. TinyRig keeps the interrupted delivery receipt for review. The queued work follows normal pacing, and the seat stays available. A role’s existing Codex conversation receives new tools when the operator rotates it into a fresh session.
+
+| Action | Command |
+| --- | --- |
+| Inspect an incoming queue | `tinyrig queue list SEAT` |
+| Move messages forward | `tinyrig queue reorder 42 17` |
+| Cancel a waiting message | `tinyrig queue cancel 42 --reason "Superseded by message 43"` |
+| Promote a message and interrupt a turn | `tinyrig queue interrupt 42` or `tinyrig queue interrupt 42 --seat BUILDER` |
+
 ### Standing authorizations and harness updates
 
 Open **Standing authorizations** in the Inbox activity menu to view or edit decisions that apply across tasks. The file is capped at 2 KiB and lives in project state outside Git. Use `tinyrig standing show` or `tinyrig standing set "…"` from the host. The Strategist maintains the list in its own words and sends an Inbox note after each update. It checks the current file before bringing you a decision. A standing authorization applies within approved objectives.
