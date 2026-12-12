@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tinyrig import codex
+from tinyrig.config import WORKING_STYLE
 
 
 def seat(name, **options):
@@ -147,7 +148,7 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
     (cwd / manager.name).mkdir(parents=True)
     (cwd / manager.name / "AGENTS.md").write_text("INHERITED_AGENT_CANARY", encoding="utf-8")
     original_prompt = manager.prompt
-    new_guidance = "\nBefore each unfamiliar piece of work, research it online."
+    new_guidance = "\n\n" + WORKING_STYLE
     listeners = {"captured": [], "completed": asyncio.Queue()}
 
     def event(method, params):

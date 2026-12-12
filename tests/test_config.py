@@ -80,6 +80,9 @@ def test_compiles_role_and_provenance(config_files):
     project = load(*config_files)
     alpha = project.seats["alpha"]
     assert alpha.name != project.seats["beta"].name
+    for seat in project.seats.values():
+        assert "Prove the happy path first." in seat.prompt
+        assert "the relevant acceptance checks pass." in seat.prompt
     assert "Before each unfamiliar piece of work, research it online." in alpha.prompt
     assert "Take reasonable risks within approved work and your sandbox." in alpha.prompt
     assert alpha.write == (project.repository / "modules/a",)
@@ -104,6 +107,7 @@ def test_compiles_role_and_provenance(config_files):
         "tinyrig.seat_identity",
         "tinyrig.file_permissions",
         "tinyrig.shell_workspace",
+        "tinyrig.working_style",
         "tinyrig.routing_protocol",
     ]
     assert "\n\n".join(layer["text"] for layer in compiled["prompt_layers"]) == compiled["base_prompt"]
