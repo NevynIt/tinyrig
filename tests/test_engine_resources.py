@@ -116,6 +116,67 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
     assert status({}, override=True)["reason"] == "reset target requires fresh telemetry"
 
 
+def test_concurrency_respects_the_reset_reserve_and_shorter_window():
+    clock = Clock()
+    policy = BudgetPolicy(max_concurrent=5)
+
+    def slots(used, short_used):
+        allowance = governor.snapshot({"rateLimits": {
+            "primary": {"usedPercent": used, "windowDurationMins": 10080, "resetsAt": clock.now + WEEK / 2},
+            "secondary": {"usedPercent": short_used, "windowDurationMins": 300, "resetsAt": clock.now + 1800},
+        }}, clock.now)
+        return governor.budget_status(policy, allowance, clock.now, paused=False, target=10, override=False, speed=100)
+
+    assert slots(89, 10)["max_concurrent"] == 1
+    assert slots(10, 96)["max_concurrent"] == 3
+    ample = slots(10, 10)
+    assert ample["max_concurrent"] == ample["configured_max_concurrent"] == 5
+
+    settings = {"paused": False, "target": 0, "override": True}
+    assert governor.budget_status(policy, {}, clock.now, **settings)["max_concurrent"] == 1
+    assert governor.budget_status(replace(policy, enabled=False), {}, clock.now, **settings)["max_concurrent"] == 5
+
+
+def test_turns_scale_with_allowance_without_interrupting_work(tmp_path):
+    async def verify():
+        engine = Engine(project(), tmp_path / "concurrency.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+
+        async def observe(used):
+            reading = await runtime.limits()
+            reading["rateLimits"]["primary"]["usedPercent"] = used
+            engine.emit("account/rateLimits/updated", reading)
+            await engine.step()
+
+        try:
+            for seat in ("strategist", "project_manager", "formatter", "normalizer", "builder"):
+                await engine.dispatch("message.send", {"recipient": seat, "body": "Check the example."})
+            await observe(53)
+            assert len(runtime.turns) == engine.budget()["max_concurrent"] == 1
+
+            await observe(30)
+            assert len(runtime.turns) == engine.budget()["max_concurrent"] == 3
+            running = list(runtime.turns)
+            await observe(53)
+            assert engine.budget()["max_concurrent"] == 1
+            assert engine.occupied_turn_slots() == len(runtime.turns) == 3
+
+            for remaining, (_, thread, turn, _, _) in zip((2, 1, 0), running):
+                await runtime.complete(thread, turn)
+                await engine.step()
+                if remaining:
+                    assert len(runtime.turns) == 3 and engine.occupied_turn_slots() == remaining
+            assert len(runtime.turns) == 4 and engine.occupied_turn_slots() == 1
+
+            await observe(30)
+            assert len(runtime.turns) == 5 and engine.occupied_turn_slots() == 2
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_dynamic_target_controls_turns_even_with_override_or_unknown_telemetry(tmp_path):
     async def verify():
         engine = Engine(project(), tmp_path / "target.db", Clock())
@@ -611,6 +672,12 @@ def test_curve_resumes_all_queued_turns_without_watchdog_tick(tmp_path):
             assert len(summary["queues"]) == 3 and not runtime.turns
             assert {item["reason"] for item in summary["queues"]} == {"Budget · ahead of pacing or at reserve"}
             clock.now = engine.budget()["ready_at"] + 1
+            with engine.db:
+                engine.store.save_setting("allowance", allowance | {"observed_at": clock.now})
+            await engine.step()
+            assert [entry[0] for entry in runtime.turns] == ["formatter"]
+
+            clock.now += WEEK * .05
             with engine.db:
                 engine.store.save_setting("allowance", allowance | {"observed_at": clock.now})
             await engine.step()

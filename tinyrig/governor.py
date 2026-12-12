@@ -5,6 +5,7 @@ import math
 from .config import BudgetPolicy
 
 MAX_OBSERVATION_AGE = 300
+HEADROOM_PER_EXTRA_TURN = 2
 
 
 def measured(value):
@@ -49,7 +50,8 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         "speed_position": 50 if speed is None else speed,
         "telemetry": "available" if windows else "unknown", "windows": windows,
         "reset_credits": observation.get("reset_credits") if current else None,
-        "max_concurrent": policy.max_concurrent, "ready_at": None,
+        "configured_max_concurrent": policy.max_concurrent,
+        "max_concurrent": 1 if policy.enabled else policy.max_concurrent, "ready_at": None,
     }
     hard_limit = observation.get("ordinary_usage_allowed") is False and current
     if not windows:
@@ -117,9 +119,9 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         ]
         if speed != 100 and policy.enabled and not override:
             spendable.append(ideal + policy.tolerance - windows[0]["used_percent"])
-        status["available_now_percent"] = (
-            round(max(0, min(spendable)), 2) if status["discretionary"] else 0
-        )
+        headroom = max(0, min(spendable))
+        status["available_now_percent"] = round(headroom, 2) if status["discretionary"] else 0
+        status["max_concurrent"] = min(policy.max_concurrent, 1 + int(headroom / HEADROOM_PER_EXTRA_TURN))
     if status["discretionary"] or paused or speed == 0:
         status["ready_at"] = None
     return status
