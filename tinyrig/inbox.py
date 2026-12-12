@@ -33,6 +33,10 @@ SECURITY_HEADERS = {
 }
 
 
+def _sender_name(sender: str) -> str:
+    return "You" if sender == "human" else sender.replace("_", " ").replace("-", " ").title()
+
+
 def _render_history(messages: list[dict[str, Any]]) -> str:
     if not messages:
         return '<p class="empty">Send a message to the Strategist to begin.</p>'
@@ -40,7 +44,7 @@ def _render_history(messages: list[dict[str, Any]]) -> str:
     for message in messages:
         sender = message["sender"]
         human = sender == "human"
-        name = "You" if human else sender.replace("_", " ").replace("-", " ").title()
+        name = _sender_name(sender)
         timestamp = datetime.fromtimestamp(message["timestamp"], UTC)
         classes = "message you" if human else "message"
         parts.append(f'<article class="{classes}" data-message-id="{int(message["id"])}">')
@@ -134,7 +138,7 @@ def _render_task_summary(tasks: list[dict], queues: list[dict], issues: list[dic
             parts.append(f'<span class="task-description">{escape(description)}</span></li>')
         parts.append("</ul>")
     if queues:
-        parts.append("<h2>Queued messages by seat</h2><ul>")
+        parts.append('<h2>Queued messages by seat</h2><p><a href="queue">Read queued messages</a></p><ul>')
         for queue in queues:
             count = queue["count"]
             detail = f"{count} {'message' if count == 1 else 'messages'} · {queue['reason']}"
@@ -198,6 +202,7 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
         <div class="inbox-panel">
           <ul id="activity-list">{activity["details"]}</ul>
           <a data-snapshot="task-summary" href="task-summary">Tell me more</a>
+          <a href="queue">Queued messages</a>
           <a data-snapshot="objective-summary" href="objectives">Objectives</a>
           <a href="standing">Standing authorizations</a>
           <a href="session">Codex sessions</a>
@@ -273,6 +278,52 @@ def _session_page(title: str, content: str) -> web.Response:
   </main>
 </body>
 </html>""", content_type="text/html")
+
+
+def _render_queue(page: dict, error: str = "") -> web.Response:
+    parts = ['<p>Force send overrides TinyRig’s budget hold for one message. Codex still enforces its account limits.</p>']
+    if receipt := page.get("receipt"):
+        state = escape(receipt["state"].capitalize())
+        detail = f' · {escape(receipt["error"])}' if receipt["error"] else ""
+        parts.append(f'<p role="status">Force send for message #{int(receipt["id"])} · {state}{detail}</p>')
+    if error:
+        parts.append(f'<p role="alert">{escape(error)}</p>')
+    for message in page["queued"]:
+        mid = int(message["id"])
+        sender = escape(_sender_name(message["sender"]))
+        recipient = escape(_sender_name(message["recipient"]))
+        preview = escape(shorten(message["body"], width=110, placeholder="…"))
+        status = escape(message["delivery_wait"])
+        parts.append(
+            f'<details class="message queue-entry" id="queued-{mid}">'
+            f'<summary><strong>{sender} → {recipient}</strong> · #{mid}'
+            f'<span class="task-description">{preview}</span><span class="task-reason">{status}</span></summary>'
+            f'<div class="markdown">{MARKDOWN.render(message["body"])}</div>'
+        )
+        if message.get("earlier_id"):
+            parts.append(f'<p>Message #{int(message["earlier_id"])} from this sender goes first.</p>')
+        elif message.get("forced_at") is not None:
+            parts.append('<p role="status">Force send requested.</p>')
+        elif message.get("force_available", True):
+            parts.append(
+                '<form method="post" action="queue">'
+                f'<input type="hidden" name="id" value="{mid}">'
+                '<button type="submit">Force send</button></form>'
+            )
+        parts.append("</details>")
+    if not page["queued"]:
+        parts.append('<p class="empty">The queue is empty.</p>')
+    links = []
+    for key, label in (("previous_offset", "Previous page"), ("next_offset", "Next page")):
+        offset = page.get(key)
+        if offset is not None:
+            links.append(f'<a href="queue?offset={int(offset)}">{label}</a>')
+    if links:
+        parts.append(f'<nav aria-label="Queue pages">{" · ".join(links)}</nav>')
+    response = _session_page("Queued messages", "".join(parts))
+    if error:
+        response.set_status(400)
+    return response
 
 
 def _render_session(view: dict) -> str:
@@ -368,6 +419,31 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     async def objectives(_request: web.Request) -> web.Response:
         approved = await dispatch("inbox.objectives", {}, "human")
         return web.Response(text=_render_objectives(approved), content_type="text/html")
+
+    async def queue(request: web.Request) -> web.Response:
+        try:
+            args = {"offset": int(request.query.get("offset", "0"))}
+            if "forced" in request.query:
+                args["receipt"] = int(request.query["forced"])
+            page = await dispatch("inbox.queue", args, "human")
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        return _render_queue(page)
+
+    async def force_queue(request: web.Request) -> web.Response:
+        if not _same_origin(request):
+            raise web.HTTPForbidden(text="Force a delivery from the Inbox queue.")
+        form = await request.post()
+        try:
+            message_id = int(str(form.get("id", "")))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text="Choose a queued message.") from exc
+        try:
+            await dispatch("queue.force", {"id": message_id}, "human")
+        except ValueError as exc:
+            page = await dispatch("inbox.queue", {}, "human")
+            return _render_queue(page, error=str(exc))
+        raise web.HTTPSeeOther(location=f"queue?forced={message_id}")
 
     async def session(request: web.Request) -> web.Response:
         seat = request.query.get("seat")
@@ -496,6 +572,8 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     app.router.add_get("/activity", activity)
     app.router.add_get("/task-summary", task_summary)
     app.router.add_get("/objectives", objectives)
+    app.router.add_get("/queue", queue)
+    app.router.add_post("/queue", force_queue)
     app.router.add_get("/session", session)
     app.router.add_get("/standing", standing)
     app.router.add_post("/standing", save_standing)

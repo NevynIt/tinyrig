@@ -167,6 +167,8 @@ def _parser() -> argparse.ArgumentParser:
     cancel = _action(queue, "cancel", "queue.cancel", "Cancel a waiting delivery")
     cancel.add_argument("id", type=int)
     cancel.add_argument("--reason", required=True)
+    _action(queue, "force", "queue.force", "Send one waiting message through TinyRig's budget hold").add_argument(
+        "id", type=int)
     interrupt = _action(queue, "interrupt", "queue.interrupt", "Promote a message and interrupt an active turn")
     interrupt.add_argument("id", type=int)
     interrupt.add_argument("--seat", help="Active seat to interrupt. Defaults to the recipient.")

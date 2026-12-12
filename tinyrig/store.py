@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS messages (
     timestamp REAL NOT NULL,
     kind TEXT NOT NULL,
     queue_priority INTEGER NOT NULL DEFAULT 0,
+    forced_at REAL,
     state TEXT NOT NULL DEFAULT 'queued',
     thread TEXT,
     turn TEXT,
@@ -74,6 +75,8 @@ class Store:
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
             if "queue_priority" not in columns:
                 self.db.execute("ALTER TABLE messages ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 0")
+            if "forced_at" not in columns:
+                self.db.execute("ALTER TABLE messages ADD COLUMN forced_at REAL")
             self.db.executemany("INSERT OR IGNORE INTO seats (name) VALUES (?)", [(seat,) for seat in seats])
 
     def setting(self, key: str, default=None):
@@ -133,12 +136,17 @@ class Store:
     def queue_order(self, recipient=None):
         # A promoted message lends its priority to earlier messages on the same route.
         return self.db.execute("""
-            SELECT id, recipient, MAX(queue_priority) OVER (
-                PARTITION BY sender, recipient ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
-            ) AS priority
-            FROM messages
-            WHERE state='queued' AND (? IS NULL OR recipient=?)
-            ORDER BY priority DESC, id
+            WITH pending AS (
+                SELECT id, recipient, forced_at, MIN(id) OVER (PARTITION BY sender, recipient) AS first_id,
+                    MAX(queue_priority) OVER (
+                        PARTITION BY sender, recipient ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
+                    ) AS priority
+                FROM messages
+                WHERE state='queued' AND (? IS NULL OR recipient=?)
+            )
+            SELECT *, forced_at IS NOT NULL AND id=first_id AS forced
+            FROM pending
+            ORDER BY forced DESC, CASE WHEN forced THEN forced_at END, priority DESC, id
         """, (recipient, recipient)).fetchall()
 
     def reorder_queue(self, ids):

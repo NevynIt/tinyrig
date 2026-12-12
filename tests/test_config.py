@@ -80,6 +80,8 @@ def test_compiles_role_and_provenance(config_files):
     project = load(*config_files)
     alpha = project.seats["alpha"]
     assert alpha.name != project.seats["beta"].name
+    assert "Before each unfamiliar piece of work, research it online." in alpha.prompt
+    assert "Take reasonable risks within approved work and your sandbox." in alpha.prompt
     assert alpha.write == (project.repository / "modules/a",)
     assert alpha.shell and not project.seats["project_manager"].shell
     assert "Keep ownership of the next action when work stalls" in project.seats["project_manager"].prompt

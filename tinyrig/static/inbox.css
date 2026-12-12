@@ -209,6 +209,10 @@ h1 {
 .task-summary li span { color: var(--muted); }
 .task-description, .task-reason { display: block; font-size: .9rem; }
 .task-reason { white-space: pre-line; }
+.queue-entry { max-width: 100%; }
+.queue-entry > summary { cursor: pointer; }
+.queue-entry > summary span { color: var(--muted); }
+.queue-entry form { padding: .65rem 0 0; }
 .objective-summary section + section { border-top: 1px solid var(--line); margin-top: .6rem; padding-top: .5rem; }
 .objective-summary section p { margin: .18rem 0; }
 .objective-summary section header span, .objective-progress { color: var(--muted); font-size: .87rem; }

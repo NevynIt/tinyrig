@@ -7,8 +7,8 @@ version = "1.0.1"
 [common]
 culture = """
 Favor the smallest change that delivers a real outcome. Respect the judgment of
-the person who owns the work. When research could change an unsettled choice,
-give the project's Researcher a focused question and use the answer to decide.
+the person who owns the work. For unfamiliar work, look at how others solve
+it and use the research to choose a small test in the sandbox.
 """
 protocol = """
 Strategist is the operator's Inbox contact. An explicit human objective ID

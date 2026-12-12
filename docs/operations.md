@@ -156,10 +156,13 @@ The Strategist and Project Manager can inspect any seat’s incoming queue and a
 
 The PM can promote an urgent message and interrupt the recipient’s active turn. If that recipient is idle and the factory has filled its turn slots, the PM can name which active seat to interrupt. TinyRig keeps the interrupted delivery receipt for review. The queued work follows normal pacing, and the seat stays available. A role’s existing Codex conversation receives new tools when the operator rotates it into a fresh session.
 
+Open **Queued messages** in the Inbox activity menu to see the sender, recipient and preview of each waiting message. Expand a message to read it. **Force send** lets the operator request a single delivery through a TinyRig budget hold. Messages from the same sender to the same seat keep their order, and a busy seat can take the message after its current turn. Codex still enforces its account limits. The queue page shows the force-send receipt after the request.
+
 | Action | Command |
 | --- | --- |
 | Inspect an incoming queue | `tinyrig queue list SEAT` |
 | Move messages forward | `tinyrig queue reorder 42 17` |
+| Force a waiting delivery | `tinyrig queue force 42` |
 | Cancel a waiting message | `tinyrig queue cancel 42 --reason "Superseded by message 43"` |
 | Promote a message and interrupt a turn | `tinyrig queue interrupt 42` or `tinyrig queue interrupt 42 --seat BUILDER` |
 

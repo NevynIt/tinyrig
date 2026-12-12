@@ -194,3 +194,50 @@ def test_native_project_manager_can_read_a_seats_queue(tmp_path, native_provider
             await engine.close()
 
     asyncio.run(verify())
+
+
+def test_operator_can_force_one_delivery_through_a_provider_limit_without_overtaking(tmp_path):
+    async def verify():
+        clock = Clock()
+        engine = Engine(project(), tmp_path / "force.db", clock)
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            first = await send(engine, "builder", "Earlier build")
+            later = await send(engine, "builder", "Later build")
+            peer = await engine.dispatch("inbox.send", {"body": "Stay in the regular queue."})
+            allowance = await runtime.limits()
+            allowance["rateLimits"]["primary"]["usedPercent"] = 100
+            engine.emit("account/rateLimits/updated", allowance | {"ordinaryUsageAllowed": False})
+            await engine.step()
+            assert engine.budget()["hard_limit"] and not runtime.turns
+
+            with pytest.raises(ValueError, match=f"#{first['id']} goes first"):
+                await engine.dispatch("queue.force", {"id": later["id"]})
+            with pytest.raises(ValueError, match="Only the operator"):
+                await engine.handle("queue.force", {"id": first["id"]}, "project_manager")
+            request = await engine.dispatch("queue.force", {"id": first["id"]})
+            assert request == {"id": first["id"], "state": "queued"}
+            snapshot = await engine.dispatch("inbox.queue", {})
+            head, _, _ = snapshot["queued"]
+            assert head["id"] == first["id"] and head["forced_at"] == clock.now
+            assert snapshot["queued"][-1]["earlier_id"] == first["id"]
+
+            await engine.step()
+            assert [entry[0] for entry in runtime.turns] == ["builder"]
+            assert engine.store.message(first["id"])["state"] == "delivered"
+            assert engine.store.message(later["id"])["state"] == "queued"
+            assert engine.store.message(peer["id"])["state"] == "queued"
+
+            _, thread, turn, _, _ = runtime.turns[-1]
+            engine.emit("turn/completed", {"threadId": thread, "turn": {
+                "id": turn, "status": "failed", "error": {"message": "Provider account limit"},
+            }})
+            await engine.step()
+            receipt = (await engine.dispatch("inbox.queue", {"receipt": first["id"]}))["receipt"]
+            assert receipt == {"id": first["id"], "state": "failed", "error": "Provider account limit"}
+            assert len(runtime.turns) == 1
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())

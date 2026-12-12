@@ -343,3 +343,41 @@ def test_inbox_opens_read_only_paged_codex_sessions():
             assert (await client.post("/session?seat=builder", headers=AUTH)).status == 405
 
     asyncio.run(verify())
+
+
+def test_operator_can_read_queued_message_and_force_only_from_the_inbox():
+    async def verify():
+        calls = []
+        message = {
+            "id": 42, "sender": "usb_device", "recipient": "builder", "forced_at": None,
+            "body": "Short preview.\n\n**Full details** <script>alert('unsafe')</script>",
+            "delivery_wait": "Budget · Pacing wait", "earlier_id": None,
+        }
+
+        async def dispatch(operation, args, actor):
+            calls.append((operation, args, actor))
+            if operation == "inbox.queue":
+                result = {"queued": [message]}
+                if args.get("receipt") == 42:
+                    result["receipt"] = {"id": 42, "state": "failed", "error": "Provider account limit"}
+                return result
+            assert operation == "queue.force"
+            return {"id": args["id"], "state": "queued"}
+
+        async with TestClient(TestServer(create_inbox("Toy project", PASSWORD, dispatch))) as client:
+            response = await client.get("/queue", headers=AUTH)
+            assert response.status == 200
+            html = await response.text()
+            assert "Usb Device → Builder" in html and "Short preview." in html
+            assert "<strong>Full details</strong>" in html and "<script>alert" not in html
+            assert "Force send" in html
+            assert (await client.get("/queue")).status == 401
+            assert (await client.post("/queue", data={"id": 42}, headers=AUTH)).status == 403
+            origin = {"Origin": str(client.make_url("/").origin())}
+            response = await client.post("/queue", data={"id": 42}, headers=AUTH | origin, allow_redirects=False)
+            assert response.status == 303 and response.headers["Location"] == "queue?forced=42"
+            assert calls[-1] == ("queue.force", {"id": 42}, "human")
+            response = await client.get("/queue?forced=42", headers=AUTH)
+            assert "Failed · Provider account limit" in await response.text()
+
+    asyncio.run(verify())

@@ -418,7 +418,7 @@ class Engine:
                  + (SELECT COUNT(*) FROM rotations WHERE phase='successor')
         """).fetchone()[0]
 
-    def delivery_wait(self, message, seat, budget, busy):
+    def delivery_wait(self, message, seat, budget, busy, *, forced=False):
         if message["state"] == "held":
             return message["error"] or "Delivery held"
         if seat["stopped"]:
@@ -434,20 +434,27 @@ class Engine:
         if self.now() < self.drain_until:
             return "Waiting for factory restart"
         phase = seat["rotation"]
-        if phase in {"pending", "handover", "starting-successor", "successor"}:
+        if phase in {"handover", "starting-successor", "successor"} or (phase == "pending" and not forced):
             if not budget["discretionary"] and not seat["active_turn"] and phase in {"pending", "starting-successor"}:
                 return "Budget · " + budget["reason"]
             return "Seat handover in progress"
         if seat["active_turn"]:
             return "Seat is handling another turn"
-        if not budget["discretionary"]:
+        if not forced and not budget["discretionary"]:
             return "Budget · " + budget["reason"]
-        if busy >= budget["max_concurrent"]:
+        if busy >= self.turn_slot_limit(budget, forced):
             return "All turn slots are in use"
         return "Ready for delivery"
 
+    @staticmethod
+    def turn_slot_limit(budget, forced):
+        return budget["configured_max_concurrent" if forced else "max_concurrent"]
+
     def delivery_order(self, name, entry):
-        return (-entry["priority"] if entry else 0, -self.project.seats[name].priority,
+        forced = bool(entry and entry["forced"])
+        seat = self.project.seats.get(name)
+        return (not forced, entry["forced_at"] if forced else 0,
+                -entry["priority"] if entry else 0, -seat.priority if seat else 0,
                 entry["id"] if entry else float("inf"))
 
     async def deliver(self) -> None:
@@ -463,14 +470,16 @@ class Engine:
             if row["stopped"] or row["active_turn"]:
                 continue
             rotation = self.store.rotation(name)
-            waiting_rotation = rotation and rotation["phase"] in {"pending", "starting-successor"}
-            if not budget["discretionary"]:
+            phase = rotation["phase"] if rotation else None
+            force = bool(name in heads and heads[name]["forced"] and phase != "starting-successor")
+            waiting_rotation = phase == "starting-successor" or (phase == "pending" and not force)
+            if not budget["discretionary"] and not force:
                 if (name in heads or waiting_rotation) and row["state"] not in {"error", "recovering"}:
                     self.set_state(name, "budget-paused", budget["reason"])
                 continue
             if row["state"] == "budget-paused":
                 self.set_state(name, "idle" if row["thread"] else "not-started")
-            if busy >= budget["max_concurrent"]:
+            if busy >= self.turn_slot_limit(budget, force):
                 continue
             if rotation and rotation["phase"] in {"handover", "successor"}:
                 continue
@@ -846,18 +855,40 @@ class Engine:
         with self.db:
             return self.store.enqueue(actor, recipient, body, task_id, kind=kind)
 
+    def queue_page(self, args, seat=None):
+        limit = integer(args.get("limit", 20), "queue page size", 1, 50)
+        offset = integer(args.get("offset", 0), "queue offset", 0, (1 << 63) - 1)
+        order = self.store.queue_order(seat)
+        order.sort(key=lambda row: self.delivery_order(row["recipient"], row))
+        budget, busy = self.budget(), self.occupied_turn_slots()
+        states, queued = {}, []
+        for entry in order[offset:offset + limit]:
+            name = entry["recipient"]
+            message = self.store.message(entry["id"])
+            declared = name in self.project.seats
+            wait = "Recipient is no longer declared"
+            if declared:
+                if name not in states:
+                    states[name] = self.seat_status(name)
+                wait = self.delivery_wait(message, states[name], budget, busy, forced=entry["forced"])
+            queued.append(message | {"effective_priority": entry["priority"], "delivery_wait": wait,
+                                     "force_available": declared,
+                                     "earlier_id": entry["first_id"] if entry["first_id"] != entry["id"] else None})
+        return {"queued": queued, "previous_offset": max(0, offset - limit) if offset else None,
+                "next_offset": offset + limit if offset + limit < len(order) else None}
+
+    def inbox_queue(self, args):
+        page = self.queue_page(args)
+        if "receipt" in args:
+            message = self.store.message(integer(args["receipt"], "message ID", 1, (1 << 63) - 1))
+            if message["forced_at"] is not None:
+                page["receipt"] = {key: message[key] for key in ("id", "state", "error")}
+        return page
+
     def queue_list(self, args):
         name = args["seat"]
         seat = self.seat_status(name)
-        limit = integer(args.get("limit", 20), "queue page size", 1, 50)
-        offset = integer(args.get("offset", 0), "queue offset", 0, (1 << 63) - 1)
-        order = self.store.queue_order(name)
-        budget, busy = self.budget(), self.occupied_turn_slots()
-        queued = []
-        for entry in order[offset:offset + limit]:
-            message = self.store.message(entry["id"])
-            queued.append(message | {"effective_priority": entry["priority"],
-                                     "delivery_wait": self.delivery_wait(message, seat, budget, busy)})
+        page = self.queue_page(args, name)
         active = self.db.execute(
             "SELECT * FROM messages WHERE thread=? AND turn=?", (seat["thread"], seat["active_turn"]),
         ).fetchone()
@@ -865,14 +896,26 @@ class Engine:
             SELECT id,sender,error FROM messages WHERE recipient=? AND state='held' ORDER BY id LIMIT 20
         """, (name,))]
         return {"seat": name, "priority": self.project.seats[name].priority, "state": seat["state"],
-                "active": dict(active) if active else None, "queued": queued, "held": held,
-                "next_offset": offset + limit if offset + limit < len(order) else None}
+                "active": dict(active) if active else None, "held": held, **page}
 
     def queue_message(self, message_id, *, states=("queued",)):
         message = self.store.message(integer(message_id, "message ID", 1, (1 << 63) - 1))
         if message["state"] not in states:
             raise ValueError(f"Message {message_id} is {message['state']}. Choose a waiting delivery.")
         return message
+
+    def force_message(self, message_id):
+        message = self.queue_message(message_id)
+        self.seat(message["recipient"])
+        earlier = self.db.execute("""
+            SELECT MIN(id) FROM messages WHERE sender=? AND recipient=? AND state='queued' AND id<?
+        """, (message["sender"], message["recipient"], message["id"])).fetchone()[0]
+        if earlier is not None:
+            raise ValueError(f"Message #{earlier} goes first on this sender-to-recipient route.")
+        with self.db:
+            self.db.execute("UPDATE messages SET forced_at=COALESCE(forced_at, ?) WHERE id=?",
+                            (self.now(), message["id"]))
+        return {"id": message["id"], "state": "queued"}
 
     def change_queue(self, op, args, actor):
         if op == "queue.cancel":
@@ -1150,6 +1193,10 @@ class Engine:
                 return {"body": standing.read(self.state), "max_bytes": standing.MAX_BYTES}
             case "standing.set" | "standing.source":
                 return self.standing_authorizations(op, args, actor)
+            case "inbox.queue" | "queue.force":
+                if actor != ADMIN:
+                    raise ValueError("Only the operator can force a delivery or inspect the Inbox queue")
+                return self.force_message(args.get("id")) if op == "queue.force" else self.inbox_queue(args)
             case "queue.list":
                 if actor not in {ADMIN, self.project.inbox_seat, self.project.manager_seat}:
                     raise ValueError("Only the operator, Strategist or Project Manager can inspect any seat’s queue")
@@ -1183,7 +1230,7 @@ class Engine:
                         and not await self.resume(recipient["name"])):
                     raise ValueError("Resume the recipient's native thread before retrying this delivery")
                 with self.db:
-                    self.db.execute("UPDATE messages SET state='queued',thread=NULL,turn=NULL,error=NULL WHERE id=?",
+                    self.db.execute("UPDATE messages SET state='queued',thread=NULL,turn=NULL,error=NULL,forced_at=NULL WHERE id=?",
                                     (message["id"],))
                 return self.store.message(message["id"])
             case "inbox.history" | "inbox.send":

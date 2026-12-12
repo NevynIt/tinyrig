@@ -146,6 +146,8 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
     cwd = tmp_path / "seats"
     (cwd / manager.name).mkdir(parents=True)
     (cwd / manager.name / "AGENTS.md").write_text("INHERITED_AGENT_CANARY", encoding="utf-8")
+    original_prompt = manager.prompt
+    new_guidance = "\nBefore each unfamiliar piece of work, research it online."
     listeners = {"captured": [], "completed": asyncio.Queue()}
 
     def event(method, params):
@@ -192,6 +194,7 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
             assert await runtime.resume(manager, unknown) == "missing"
             assert await runtime.thread_status(thread_id) in {"idle", "notLoaded"}
             assert (await runtime.turn_receipt(thread_id, first))["status"] == "completed"
+            manager.prompt += new_guidance
             assert await runtime.resume(manager, thread_id) in {"idle", "notLoaded"}
             await runtime.turn(manager, thread_id, "TinyRig resume probe", writable=False)
             result = await asyncio.wait_for(listeners["completed"].get(), 8)
@@ -212,12 +215,13 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
     assert "thread/tokenUsage/updated" in listeners["captured"]
     assert len(native_provider.captures) == 5
     permission_instructions = []
-    for payload in native_provider.captures:
+    for index, payload in enumerate(native_provider.captures):
         tool_names = {item.get("name", item["type"]) for item in payload["tools"]}
         assert tool_names <= {"tinyrig_ping", "request_user_input"}
         assert "tinyrig_ping" in tool_names
         sources = [item for item in payload["input"] if item.get("role") == "developer"]
-        assert sources[0]["content"] == [{"type": "input_text", "text": manager.prompt}]
+        expected_prompt = manager.prompt if index == 4 else original_prompt
+        assert sources[0]["content"] == [{"type": "input_text", "text": expected_prompt}]
         assert not payload.get("instructions")
         assert "INHERITED_AGENT_CANARY" not in json.dumps(sources)
         permission_instructions.append([
