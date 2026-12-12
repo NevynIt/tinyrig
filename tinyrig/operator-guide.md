@@ -6,7 +6,7 @@ Send questions and feedback with the approval checkbox clear. To approve a defin
 
 The dots across the header show active seats. Click the dots or the line for seat names, linked tasks, queued work, budget waits, and stalled tasks. The allowance ring opens two dials. **Stop** on the outer dial holds all new turns. **Use now** uses headroom above the reset target and remains subject to account limits and the configured floor. The inner dial sets how much to keep at reset. Messages and activity update while Inbox is visible. **Refresh** checks immediately. If it is unclear whether an approval went through, check the history for the same scope before resending. Closing Inbox leaves the service running.
 
-Open **Queued messages** in the activity menu to see who sent what. Expand a message to read it. Your messages to the Strategist go ahead of team messages when a turn slot opens. **Force send** gets one message past the pacing hold, in the sender’s normal delivery order. The page shows the result, including a provider rejection if the account is at its limit.
+Open **Queued messages** in the activity menu to see who sent what. Expand a message to read it. When a turn slot opens, your messages to the Strategist go first, followed by the Strategist’s messages to the Project Manager. **Force send** gets one message past the pacing hold, in the sender’s normal delivery order. The page shows the result, including a provider rejection if the account is at its limit.
 
 Open **Standing authorizations** in the activity menu to view or edit the short list of decisions that apply within approved objectives. The Strategist summarizes your standing decisions there, tells you what changed, and checks the file before asking you to decide.
 

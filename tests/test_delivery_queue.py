@@ -43,7 +43,7 @@ def test_seat_priority_applies_when_a_turn_slot_frees(tmp_path):
     asyncio.run(verify())
 
 
-def test_operator_inbox_leads_promoted_work_without_bypassing_pacing(tmp_path):
+def test_operator_and_strategist_routes_lead_when_pacing_allows_delivery(tmp_path):
     async def verify():
         factory = project()
         factory = replace(factory, budget=replace(factory.budget, max_concurrent=1))
@@ -54,13 +54,16 @@ def test_operator_inbox_leads_promoted_work_without_bypassing_pacing(tmp_path):
             active = await send(engine, "formatter", "Already working")
             await engine.step()
             with engine.db:
-                builder = engine.store.enqueue("project_manager", "builder", "Promoted team work")
+                builder = engine.store.enqueue("project_manager", "builder", "Forced team work")
                 peer = engine.store.enqueue("architect", "strategist", "Promoted peer note")
+                pm_peer = engine.store.enqueue("builder", "project_manager", "Promoted note to PM")
+                strategist = engine.store.enqueue("strategist", "project_manager", "Strategist guidance")
+                followup = engine.store.enqueue("strategist", "project_manager", "Strategist follow-up")
             first = await engine.dispatch("inbox.send", {"body": "Operator question"})
             second = await engine.dispatch("inbox.send", {"body": "Operator follow-up"})
-            await engine.dispatch("queue.reorder", {"ids": [builder["id"], peer["id"], second["id"]]})
+            await engine.dispatch("queue.reorder", {"ids": [peer["id"], pm_peer["id"], followup["id"], second["id"]]})
             page = await engine.dispatch("inbox.queue", {})
-            expected = [first, second, builder, peer]
+            expected = [first, second, strategist, followup, peer, pm_peer, builder]
             assert [row["id"] for row in page["queued"]] == [row["id"] for row in expected]
 
             await engine.step()
@@ -72,6 +75,10 @@ def test_operator_inbox_leads_promoted_work_without_bypassing_pacing(tmp_path):
             await engine.step()
             assert len(runtime.turns) == 1
             await engine.dispatch("budget.resume", {})
+            await engine.dispatch("queue.force", {"id": builder["id"]})
+            expected = [first, second, strategist, followup, builder, peer, pm_peer]
+            page = await engine.dispatch("inbox.queue", {})
+            assert [row["id"] for row in page["queued"]] == [row["id"] for row in expected]
 
             for message in expected:
                 await engine.step()
@@ -245,8 +252,10 @@ def test_operator_can_force_one_delivery_through_a_provider_limit_without_overta
         runtime = Runtime(engine)
         await engine.open(runtime)
         try:
-            first = await send(engine, "builder", "Earlier build")
-            later = await send(engine, "builder", "Later build")
+            first = await send(engine, "project_manager", "First PM request")
+            later = await send(engine, "project_manager", "Later PM request")
+            with engine.db:
+                priority = engine.store.enqueue("strategist", "project_manager", "Wait for allowance")
             peer = await engine.dispatch("inbox.send", {"body": "Stay in the regular queue."})
             allowance = await runtime.limits()
             allowance["rateLimits"]["primary"]["usedPercent"] = 100
@@ -261,15 +270,17 @@ def test_operator_can_force_one_delivery_through_a_provider_limit_without_overta
             request = await engine.dispatch("queue.force", {"id": first["id"]})
             assert request == {"id": first["id"], "state": "queued"}
             snapshot = await engine.dispatch("inbox.queue", {})
-            head, _, _ = snapshot["queued"]
+            head = snapshot["queued"][0]
             assert head["id"] == first["id"] and head["forced_at"] == clock.now
-            assert snapshot["queued"][-1]["earlier_id"] == first["id"]
+            later_entry = next(row for row in snapshot["queued"] if row["id"] == later["id"])
+            assert later_entry["earlier_id"] == first["id"]
 
             await engine.step()
-            assert [entry[0] for entry in runtime.turns] == ["builder"]
+            assert [entry[0] for entry in runtime.turns] == ["project_manager"]
             assert engine.store.message(first["id"])["state"] == "delivered"
             assert engine.store.message(later["id"])["state"] == "queued"
             assert engine.store.message(peer["id"])["state"] == "queued"
+            assert engine.store.message(priority["id"])["state"] == "queued"
 
             _, thread, turn, _, _ = runtime.turns[-1]
             engine.emit("turn/completed", {"threadId": thread, "turn": {

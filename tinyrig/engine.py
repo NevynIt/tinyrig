@@ -451,16 +451,23 @@ class Engine:
     def turn_slot_limit(budget, forced):
         return budget["configured_max_concurrent" if forced else "max_concurrent"]
 
-    def delivery_order(self, name, entry):
+    def delivery_order(self, name, entry, discretionary):
         forced = bool(entry and entry["forced"])
-        operator_inbox = bool(entry and entry["sender"] == ADMIN and name == self.project.inbox_seat)
+        route_priority = 0
+        if entry and (discretionary or forced):
+            if entry["sender"] == ADMIN and name == self.project.inbox_seat:
+                route_priority = 2
+            elif entry["sender"] == self.project.inbox_seat and name == self.project.manager_seat:
+                route_priority = 1
         seat = self.project.seats.get(name)
-        return (not forced, entry["forced_at"] if forced else 0, not operator_inbox,
+        return (-route_priority, not forced, entry["forced_at"] if forced else 0,
                 -entry["priority"] if entry else 0, -seat.priority if seat else 0,
                 entry["id"] if entry else float("inf"))
 
-    def ordered_queue(self, seat=None):
-        return sorted(self.store.queue_order(seat), key=lambda row: self.delivery_order(row["recipient"], row))
+    def ordered_queue(self, seat=None, *, budget=None):
+        budget = self.budget() if budget is None else budget
+        return sorted(self.store.queue_order(seat),
+                      key=lambda row: self.delivery_order(row["recipient"], row, budget["discretionary"]))
 
     def preparing_delivery(self, row):
         # Give the first session check one slot until it answers or times out. Recovery retries can wait.
@@ -474,9 +481,10 @@ class Engine:
         busy = self.occupied_turn_slots()
         reserved = 0
         heads = {}
-        for message in self.ordered_queue():
+        for message in self.ordered_queue(budget=budget):
             heads.setdefault(message["recipient"], message)
-        for name in sorted(self.project.seats, key=lambda seat: self.delivery_order(seat, heads.get(seat))):
+        for name in sorted(self.project.seats,
+                           key=lambda seat: self.delivery_order(seat, heads.get(seat), budget["discretionary"])):
             row = self.store.seat(name)
             if row["stopped"] or row["active_turn"]:
                 continue
@@ -872,8 +880,8 @@ class Engine:
     def queue_page(self, args, seat=None):
         limit = integer(args.get("limit", 20), "queue page size", 1, 50)
         offset = integer(args.get("offset", 0), "queue offset", 0, (1 << 63) - 1)
-        order = self.ordered_queue(seat)
         budget, busy = self.budget(), self.occupied_turn_slots()
+        order = self.ordered_queue(seat, budget=budget)
         states, queued = {}, []
         for entry in order[offset:offset + limit]:
             name = entry["recipient"]
