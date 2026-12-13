@@ -168,7 +168,7 @@ Open **Queued messages** in the Inbox activity menu to see the sender, recipient
 | Cancel a waiting message | `tinyrig queue cancel 42 --reason "Superseded by message 43"` |
 | Promote a message and interrupt a turn | `tinyrig queue interrupt 42` or `tinyrig queue interrupt 42 --seat BUILDER` |
 
-### Local evidence seats
+### Local inference seats
 
 Use a loopback Responses API server for local seats. Set its endpoint, slot count and context per slot in the project configuration.
 
@@ -183,7 +183,7 @@ template = "local_evidence"
 local = true
 ```
 
-Set the model ID on the template to match the server alias. The endpoint must be visible from the factory process. Register four llama.cpp slots and size its total context for all four. For Qwen4, start llama.cpp with `--reasoning on` so the model can honor the seat’s configured reasoning effort. Keep evidence seats' file grants narrow. Local seats have their own turn slots and keep running with the cloud allowance paused. To pause a local seat, use its seat controls. Use a new seat for a provider change. Saved conversations stay with their original provider.
+Set the model ID on the template to match the server alias. The endpoint must be visible from the factory process. Run llama.cpp with at least as many slots as TinyRig can admit. Extra slots can hold idle KV caches. For six 131,072-token slots and four active TinyRig turns, use `--parallel 6 --ctx-size 786432 --cont-batching --cache-prompt` on the server and set `max_concurrent = 4` and `context_tokens = 131072` in TinyRig. For Qwen4, start llama.cpp with `--reasoning on` so the model can honor the seat’s configured reasoning effort. Keep evidence seats' file grants narrow. Local seats have their own turn slots and keep running with the cloud allowance paused. To pause a local seat, use its seat controls. Use a new seat for a provider change. Saved conversations stay with their original provider.
 
 For a containerized factory, set `unix_socket = true` in `[local_inference]` and have the host model server listen on `local-inference.sock` in the project state directory. TinyRig forwards its loopback endpoint to the socket through the existing state mount. Use a private socket owned by the factory user. Start the model server before sending local work.
 
