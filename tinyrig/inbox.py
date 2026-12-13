@@ -485,7 +485,9 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
             model = escape(current["model"] or "Codex default")
             effort = escape(current["effort"])
             edit = ""
-            if catalogue:
+            if current.get("provider") == "local":
+                edit = "Local model"
+            elif catalogue:
                 groups = []
                 for key, entry in catalogue.items():
                     options = []

@@ -7,6 +7,7 @@ import pytest
 
 from test_engine_resources import Clock, Runtime, project
 from tinyrig.codex import CodexRuntime
+from tinyrig.config import LocalInference
 from tinyrig.engine import Engine
 from tinyrig.operations import native_tools
 
@@ -37,6 +38,40 @@ def test_seat_priority_applies_when_a_turn_slot_frees(tmp_path):
                 assert seat == name
                 await runtime.complete(thread, turn)
             assert [entry[0] for entry in runtime.turns] == expected
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_local_turns_continue_with_cloud_paused_and_have_their_own_cap(tmp_path):
+    async def verify():
+        factory = project()
+        names = ("builder", "formatter", "normalizer", "architect")
+        seats = factory.seats | {name: replace(factory.seats[name], local=True) for name in names}
+        factory = replace(factory, seats=seats, local_inference=LocalInference("http://127.0.0.1:9000/v1", 4, 32768))
+        engine = Engine(factory, tmp_path / "queue.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            await engine.dispatch("budget.pause", {})
+            cloud = await engine.dispatch("inbox.send", {"body": "Cloud can wait."})
+            for name in names:
+                await send(engine, name, "Review the evidence.")
+            await engine.step()
+            assert engine.seat_status("strategist")["state"] == "budget-paused"
+            assert engine.occupied_turn_slots(False) == 0
+            assert engine.occupied_turn_slots(True) == 4
+            assert {turn[0] for turn in runtime.turns} == set(names)
+            assert engine.store.message(cloud["id"])["state"] == "queued"
+            assert not any(row["turns_per_minute"] for row in engine.store.budget_history())
+            followup = await send(engine, "builder", "Keep reviewing while cloud is paused.")
+            current = next(turn for turn in runtime.turns if turn[0] == "builder")
+            await runtime.complete(current[1], current[2])
+            await engine.step()
+            assert engine.store.message(followup["id"])["state"] == "delivered"
+            assert engine.occupied_turn_slots(True) == 4
+            assert engine.store.message(cloud["id"])["state"] == "queued"
         finally:
             await engine.close()
 

@@ -55,9 +55,9 @@ def native_provider(monkeypatch):
         worker.start()
         render = codex.render_config
 
-        def isolated_test_config(cwd, seats):
+        def isolated_test_config(cwd, seats, local_inference=None):
             port = provider.server_address[1]
-            return 'model_provider = "probe"\n' + render(cwd, seats) + f'''
+            return 'model_provider = "probe"\n' + render(cwd, seats, local_inference) + f'''
 [model_providers.probe]
 name = "TinyRig protocol capture"
 base_url = "http://127.0.0.1:{port}"

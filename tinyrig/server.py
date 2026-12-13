@@ -150,7 +150,8 @@ async def _run(project, state, socket_path, *, password, port, executable, inbox
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     engine = Engine(project, state / "project.db", extensions=Deployment(project, state))
-    runtime = CodexRuntime(state / "codex", state / "environments", project.seats, engine.emit, engine.tool, executable)
+    runtime = CodexRuntime(state / "codex", state / "environments", project.seats, engine.emit, engine.tool,
+                          executable, local_inference=project.local_inference)
     clients = set()
     control = inbox = pump = shutdown = None
 

@@ -10,6 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 from typing import Any
+from urllib.parse import urlsplit
 
 CAPABILITIES = frozenset({
     "message", "task_read", "task_report", "task_manage",
@@ -95,7 +96,7 @@ TEMPLATE_FIELDS = {
 }
 SEAT_FIELDS = {
     "template", "instructions", "skills", "capabilities", "read", "write",
-    "web_search", "model", "effort", "network_domains", "priority",
+    "web_search", "model", "effort", "network_domains", "priority", "local",
 }
 
 
@@ -130,6 +131,7 @@ class SeatSpec:
     network_domains: tuple[str, ...] = ()
     inbox_contact: bool = False
     priority: int = 0
+    local: bool = False
 
     @property
     def shell(self) -> bool:
@@ -152,6 +154,13 @@ class BudgetPolicy:
 
 
 @dataclass(frozen=True)
+class LocalInference:
+    url: str
+    max_concurrent: int
+    context_tokens: int
+
+
+@dataclass(frozen=True)
 class Project:
     name: str
     repository: Path
@@ -164,6 +173,7 @@ class Project:
     manager_seat: str
     watchdog: WatchdogPolicy
     budget: BudgetPolicy
+    local_inference: LocalInference | None = None
 
     def inspect_prompts(self, name: str | None) -> list[dict[str, Any]]:
         if name is None:
@@ -178,6 +188,7 @@ class Project:
             "seat": seat.name,
             "template": seat.template,
             "priority": seat.priority,
+            "provider": "local" if seat.local else "cloud",
             "parameters": seat.parameters,
             "base_prompt": seat.prompt,
             "prompt_layers": [vars(layer) for layer in seat.prompt_layers],
@@ -412,6 +423,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         grants["read"], grants["write"], use_web, model, effort, parameters, layers,
         text_only_root=repository if repository in grants["read"] else None, network_domains=domains,
         inbox_contact=inbox_contact,
+        local=boolean(instance.get("local", False), f"{label}.local"),
         priority=integer(instance.get("priority", default_priority), f"{label}.priority", -100, 100),
     )
 
@@ -447,6 +459,28 @@ def load_project(factory: Path | None = None, project: Path | None = None) -> Pr
     return load(factory.expanduser(), project_path)
 
 
+def local_inference(definition, seats: dict[str, SeatSpec]) -> LocalInference | None:
+    configured = definition.get("local_inference")
+    local = [seat for seat in seats.values() if seat.local]
+    if configured is None:
+        if local:
+            raise ValueError("Local seats require a [local_inference] endpoint")
+        return None
+    options = table(configured, "local_inference", {"url", "max_concurrent", "context_tokens"})
+    url = string(options.get("url"), "local_inference.url")
+    parsed = urlsplit(url)
+    if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1"}
+            or not parsed.port or parsed.username is not None or parsed.password is not None
+            or parsed.path != "/v1" or parsed.query or parsed.fragment):
+        raise ValueError("local_inference.url must be a loopback HTTP endpoint with a port and /v1")
+    if any(not seat.model for seat in local):
+        raise ValueError("Local seats require an explicit model")
+    if any(seat.web_search for seat in local):
+        raise ValueError("Disable Codex web search for local seats")
+    return LocalInference(url, integer(options.get("max_concurrent", 4), "local_inference.max_concurrent", 1, 16),
+                          integer(options.get("context_tokens", 32768), "local_inference.context_tokens", 8192, 262144))
+
+
 def load(factory_path: Path, project_path: Path) -> Project:
     factory_path, project_path = factory_path.resolve(), project_path.resolve()
     factory = table(load_toml(factory_path), "factory.toml", {
@@ -454,7 +488,7 @@ def load(factory_path: Path, project_path: Path) -> Project:
         "watchdog", "context", "budget", "tasks",
     })
     definition = table(load_toml(project_path), "project.toml", {
-        "schema_version", "project", "paths", "seats", "watchdog", "context", "budget", "tasks",
+        "schema_version", "project", "paths", "seats", "watchdog", "context", "budget", "tasks", "local_inference",
     })
     identity = table(factory.get("factory", {}), "factory", {"name", "version"})
     project = table(definition.get("project", {}), "project", {
@@ -533,4 +567,5 @@ def load(factory_path: Path, project_path: Path) -> Project:
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
                      max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16),
                      prefer_warm_seats=boolean(budget["prefer_warm_seats"], "budget.prefer_warm_seats")),
+        local_inference(definition, seats),
     )

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from . import __version__
 
 if TYPE_CHECKING:
-    from .config import SeatSpec
+    from .config import LocalInference, SeatSpec
 
 
 LOG = logging.getLogger(__name__)
@@ -95,7 +95,7 @@ def _filesystem(cwd: Path, seat: SeatSpec, *, writable: bool) -> dict[str, str]:
     return access
 
 
-def render_config(cwd: Path, seats: Mapping[str, SeatSpec]) -> str:
+def render_config(cwd: Path, seats: Mapping[str, SeatSpec], local_inference: LocalInference | None = None) -> str:
     """Generate read-only and writable sandbox profiles for every seat."""
     lines = [
         'default_permissions = "tinyrig-deny"',
@@ -114,6 +114,10 @@ def render_config(cwd: Path, seats: Mapping[str, SeatSpec]) -> str:
         '":root" = "deny"', '":minimal" = "read"',
         '', '[permissions.tinyrig-deny.network]', 'enabled = false',
     ]
+    if local_inference is not None:
+        lines.extend(('', '[model_providers.tinyrig-local]', 'name = "TinyRig local"',
+                      f'base_url = {_quote(local_inference.url)}', 'wire_api = "responses"',
+                      'requires_openai_auth = false'))
     for seat in seats.values():
         for writable in (False, True):
             profile = _quote(_profile(seat, writable=writable))
@@ -141,6 +145,7 @@ class CodexRuntime:
         event: Callable[[str, dict], None],
         tool: Callable[[str, str, dict, str], Awaitable[object]],
         executable: str = "codex",
+        *, local_inference: LocalInference | None = None,
     ):
         self.home = home.resolve()
         self.cwd = cwd.resolve()
@@ -148,6 +153,7 @@ class CodexRuntime:
         self.event = event
         self.tool = tool
         self.executable = executable
+        self.local_inference = local_inference
         self.auth_mode: str | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
@@ -179,7 +185,7 @@ class CodexRuntime:
                 if scratch.is_symlink():
                     raise CodexError(f"Scratch directory must not be a symlink: {scratch}")
                 scratch.mkdir(mode=0o700, exist_ok=True)
-        (self.home / "config.toml").write_text(render_config(self.cwd, self.seats), encoding="utf-8")
+        (self.home / "config.toml").write_text(render_config(self.cwd, self.seats, self.local_inference), encoding="utf-8")
         env = {**os.environ, "CODEX_HOME": str(self.home)}
         self._process = await asyncio.create_subprocess_exec(
             self.executable, "app-server", "--strict-config", "--listen", "stdio://",
@@ -287,13 +293,21 @@ class CodexRuntime:
             }
         if seat.effort:
             params["config"]["model_reasoning_effort"] = seat.effort
-        if self.auth_mode == "apiKey":
+        if seat.local:
+            if self.local_inference is None:
+                raise CodexError("Local inference must be configured")
+            params["modelProvider"] = "tinyrig-local"
+            context = self.local_inference.context_tokens
+            params["config"].update(model_context_window=context, model_auto_compact_token_limit=context * 3 // 4)
+        elif self.auth_mode == "apiKey":
             params["config"]["model_auto_compact_token_limit"] = 180_000
         return params
 
     def _bind(self, seat: SeatSpec, response: dict, *, resuming: bool = False) -> dict:
         profile = response.get("activePermissionProfile") or {}
         thread = response["thread"]
+        if seat.local != (thread.get("modelProvider") == "tinyrig-local"):
+            raise CodexError(f"Codex did not bind the intended provider for {seat.name}")
         allowed = {_profile(seat, writable=False)}
         if resuming and self._seat_by_thread.get(thread["id"]) == seat.name:
             # Warm resume can report the last turn's profile. The next turn sets its own.

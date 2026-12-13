@@ -249,6 +249,7 @@ class Engine:
 
     def seat_status(self, name):
         row = dict(self.seat(name))
+        row["provider"] = "local" if self.project.seats[name].local else "cloud"
         row["stopped"] = bool(row["stopped"])
         rotation = self.store.rotation(name)
         row["rotation"] = rotation["phase"] if rotation else None
@@ -418,11 +419,22 @@ class Engine:
             self.db.execute("UPDATE seats SET stopped=1, state='offline' WHERE name=?", (name,))
         return self.seat_status(name)
 
-    def occupied_turn_slots(self) -> int:
-        return self.db.execute("""
-            SELECT (SELECT COUNT(*) FROM seats WHERE active_turn IS NOT NULL)
-                 + (SELECT COUNT(*) FROM rotations WHERE phase='successor')
-        """).fetchone()[0]
+    def occupied_turn_slots(self, local=None) -> int:
+        rows = self.db.execute("""
+            SELECT name FROM seats WHERE active_turn IS NOT NULL
+            UNION ALL
+            SELECT seat FROM rotations WHERE phase='successor'
+        """)
+        if local is None:
+            return sum(1 for _ in rows)
+        seats = self.project.seats
+        return sum((name in seats and seats[name].local) == local for (name,) in rows)
+
+    def seat_budget(self, name, cloud_budget):
+        if not self.project.seats[name].local:
+            return cloud_budget
+        slots = self.project.local_inference.max_concurrent
+        return {"discretionary": True, "max_concurrent": slots, "configured_max_concurrent": slots}
 
     def delivery_wait(self, message, seat, budget, busy, *, forced=False):
         if message["state"] == "held":
@@ -487,8 +499,12 @@ class Engine:
     def ordered_queue(self, seat=None, *, budget=None, warm=None):
         budget = self.budget() if budget is None else budget
         warm = self.warm_seats() if warm is None else warm
-        return sorted(self.store.queue_order(seat),
-                      key=lambda row: self.delivery_order(row["recipient"], row, budget["discretionary"], warm))
+        def order(row):
+            name = row["recipient"]
+            allowed = self.seat_budget(name, budget)["discretionary"] if name in self.project.seats else False
+            return self.delivery_order(name, row, allowed, warm)
+
+        return sorted(self.store.queue_order(seat), key=order)
 
     def preparing_delivery(self, row):
         # Give the first session check one slot until it answers or times out. Recovery retries can wait.
@@ -498,15 +514,17 @@ class Engine:
     async def deliver(self) -> None:
         if self.now() < self.drain_until:
             return
-        budget = self.budget()
-        busy = self.occupied_turn_slots()
-        reserved = 0
+        cloud_budget = self.budget()
+        busy = {local: self.occupied_turn_slots(local) for local in (False, True)}
+        reserved = {False: 0, True: 0}
         warm = self.warm_seats()
         heads = {}
-        for message in self.ordered_queue(budget=budget, warm=warm):
+        for message in self.ordered_queue(budget=cloud_budget, warm=warm):
             heads.setdefault(message["recipient"], message)
         for name in sorted(self.project.seats,
-                           key=lambda seat: self.delivery_order(seat, heads.get(seat), budget["discretionary"], warm)):
+                           key=lambda seat: self.delivery_order(seat, heads.get(seat), self.seat_budget(seat, cloud_budget)["discretionary"], warm)):
+            local = self.project.seats[name].local
+            budget = self.seat_budget(name, cloud_budget)
             row = self.store.seat(name)
             if row["stopped"] or row["active_turn"]:
                 continue
@@ -520,21 +538,21 @@ class Engine:
                 continue
             if row["state"] == "budget-paused":
                 self.set_state(name, "idle" if row["thread"] else "not-started")
-            if busy + reserved >= self.turn_slot_limit(budget, force):
+            if busy[local] + reserved[local] >= self.turn_slot_limit(budget, force):
                 continue
             if rotation and rotation["phase"] in {"handover", "successor"}:
                 continue
             if waiting_rotation:
                 if rotation["phase"] == "starting-successor":
-                    busy += await self.start_successor(name, rotation)
+                    busy[local] += await self.start_successor(name, rotation)
                 elif await self.prepare_seat(row):
-                    busy += await self.request_handover(name)
+                    busy[local] += await self.request_handover(name)
                 continue
             if name in heads:
                 if await self.prepare_seat(row):
-                    busy += await self.delivery_turn(name, self.store.message(heads[name]["id"]))
+                    busy[local] += await self.delivery_turn(name, self.store.message(heads[name]["id"]))
                 elif self.preparing_delivery(row):
-                    reserved += 1
+                    reserved[local] += 1
 
     def quiesce(self, *, seconds=15):
         self.drain_until = self.now() + seconds if seconds else 0
@@ -602,7 +620,8 @@ class Engine:
         with self.db:
             self.db.execute("UPDATE seats SET active_turn=? WHERE name=?", (turn, name))
             self.db.execute("UPDATE messages SET state='delivered', turn=? WHERE id=?", (turn, message_id))
-            self.store.record_turn_started()
+            if not seat.local:
+                self.store.record_turn_started()
             if self.project.budget.prefer_warm_seats:
                 self.store.save_setting(f"seat.warm:{name}", {"thread": thread, "turn": turn, "finished": None})
         self.sessions.watch(thread, turn)
@@ -676,7 +695,8 @@ class Engine:
             return False
         with self.db:
             self.db.execute("UPDATE rotations SET turn=? WHERE seat=?", (turn, name))
-            self.store.record_turn_started()
+            if not seat.local:
+                self.store.record_turn_started()
         self.sessions.watch(candidate, turn)
         return True
 
@@ -910,7 +930,8 @@ class Engine:
     def queue_page(self, args, seat=None):
         limit = integer(args.get("limit", 20), "queue page size", 1, 50)
         offset = integer(args.get("offset", 0), "queue offset", 0, (1 << 63) - 1)
-        budget, busy = self.budget(), self.occupied_turn_slots()
+        budget = self.budget()
+        busy = {local: self.occupied_turn_slots(local) for local in (False, True)}
         order = self.ordered_queue(seat, budget=budget)
         states, queued = {}, []
         for entry in order[offset:offset + limit]:
@@ -921,7 +942,8 @@ class Engine:
             if declared:
                 if name not in states:
                     states[name] = self.seat_status(name)
-                wait = self.delivery_wait(message, states[name], budget, busy, forced=entry["forced"])
+                wait = self.delivery_wait(message, states[name], self.seat_budget(name, budget),
+                                          busy[self.project.seats[name].local], forced=entry["forced"])
             queued.append(message | {"effective_priority": entry["priority"], "delivery_wait": wait,
                                      "force_available": declared,
                                      "earlier_id": entry["first_id"] if entry["first_id"] != entry["id"] else None})
@@ -992,7 +1014,10 @@ class Engine:
             raise ValueError("Finish your current turn to free its slot")
         if not self.connected:
             raise ValueError("Codex is disconnected")
-        budget = self.budget()
+        local = self.project.seats[recipient["name"]].local
+        if self.project.seats[victim["name"]].local != local:
+            raise ValueError("Choose a seat in the same execution pool")
+        budget = self.seat_budget(recipient["name"], self.budget())
         if not budget["discretionary"]:
             raise ValueError(f"New turns are waiting on budget: {budget['reason']}")
         if recipient["stopped"] or recipient["state"] in {"error", "recovering"}:
@@ -1004,7 +1029,7 @@ class Engine:
             if rotation and rotation["phase"] != "failed":
                 raise ValueError("Wait for the seat handover to finish")
         if (recipient["name"] != victim["name"]
-                and (recipient["active_turn"] or self.occupied_turn_slots() != budget["max_concurrent"])):
+                and (recipient["active_turn"] or self.occupied_turn_slots(local) != budget["max_concurrent"])):
             raise ValueError("Interrupt the recipient itself, or choose one active seat when all turn slots are in use")
         self.store.reorder_queue([message["id"]])
         try:
@@ -1193,12 +1218,16 @@ class Engine:
 
     def effective_seat(self, name):
         seat = self.project.seats[name]
+        if seat.local:
+            return seat
         settings = self.store.setting(f"seat.model:{name}")
         return replace(seat, **settings) if settings else seat
 
     async def seat_models(self, op, args):
         name = args.get("seat", self.project.inbox_seat)
         self.seat(name)
+        if op == "seat.models.set" and self.project.seats[name].local:
+            raise ValueError("Local seat models are selected in the factory configuration")
         catalogue = {}
         if self.connected:
             try:
@@ -1227,7 +1256,7 @@ class Engine:
 
         seats = [self.effective_seat(seat) for seat in self.project.seats]
         return {"seat": name, "catalogue": catalogue, "seats": [
-            {"name": seat.name, "model": seat.model, "effort": seat.effort} for seat in seats
+            {"name": seat.name, "model": seat.model, "effort": seat.effort, "provider": "local" if seat.local else "cloud"} for seat in seats
         ]}
 
     async def handle(self, op, args, actor):

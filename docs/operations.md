@@ -168,6 +168,23 @@ Open **Queued messages** in the Inbox activity menu to see the sender, recipient
 | Cancel a waiting message | `tinyrig queue cancel 42 --reason "Superseded by message 43"` |
 | Promote a message and interrupt a turn | `tinyrig queue interrupt 42` or `tinyrig queue interrupt 42 --seat BUILDER` |
 
+### Local evidence seats
+
+Use a loopback Responses API server for local seats. Set its endpoint, slot count and context per slot in the project configuration.
+
+```toml
+[local_inference]
+url = "http://127.0.0.1:39188/v1"
+max_concurrent = 4
+context_tokens = 32768
+
+[seats.log_triage]
+template = "local_evidence"
+local = true
+```
+
+Set the model ID on the template to match the server alias. The endpoint must be visible from the factory process. Register four llama.cpp slots and size its total context for all four. Keep evidence seats' file grants narrow. Local seats have their own turn slots and keep running with the cloud allowance paused. To pause a local seat, use its seat controls. Use a new seat for a provider change. Saved conversations stay with their original provider.
+
 ### Standing authorizations and harness updates
 
 Open **Standing authorizations** in the Inbox activity menu to view or edit decisions that apply across tasks. The file is capped at 2 KiB and lives in project state outside Git. Use `tinyrig standing show` or `tinyrig standing set "…"` from the host. The Strategist maintains the list in its own words and sends an Inbox note after each update. It checks the current file before bringing you a decision. A standing authorization applies within approved objectives.
@@ -180,7 +197,7 @@ Send a question through Inbox for discussion. Check **Authorize work described i
 
 Task notes store a title, optional objective, owner, status, next step and evidence. The PM can create and edit notes and move ownership. Seats can edit the notes they own. Record review outcomes and use `failed` or `obsolete` to take an old note out of the active view while keeping its evidence. For an agreed pause, record it in the note and message the owner so they can stop at an appropriate point. To stop all delivery to a seat, use the seat control. Task notes leave the queue, file access and service operations independent.
 
-The dots across the Inbox header show active seats. Click the dots or the line to see names, linked tasks, queued work, budget waits, and stalled tasks. Click the allowance ring to open both dials. The outer dial adjusts pacing. Select the top dot to return pacing to linear. **Stop** holds every new turn while active turns finish. **Use now** opens the available headroom above the reset target as soon as the scheduler has a free slot. The inner dial sets the percentage to keep at reset, measured backward from the end of the range. Account limits apply in every position. The history chart previews the dial plan as you adjust it. Both dials save together after 10 seconds without changes. Keep the Inbox page open until they save.
+The dots across the Inbox header show active seats. Click the dots or the line to see names, linked tasks, queued work, budget waits, and stalled tasks. Click the allowance ring to open both dials. The outer dial adjusts pacing. Select the top dot to return pacing to linear. **Stop** holds new cloud turns while active turns finish. **Use now** opens the available headroom above the reset target as soon as the scheduler has a free slot. The inner dial sets the percentage to keep at reset, measured backward from the end of the range. Account limits apply in every position. The history chart previews the dial plan as you adjust it. Both dials save together after 10 seconds without changes. Keep the Inbox page open until they save.
 
 Below the dials, the next allowance reset is shown in your browser’s local time. The chart shows the last 24 hours in 15-minute buckets, with turns started per minute and the percentage left in the same allowance window as the dial. Resets and missing allowance samples break the allowance line. History begins when the updated service starts collecting it.
 

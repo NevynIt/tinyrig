@@ -14,7 +14,7 @@ PROJECT = ROOT / "examples/two-modules/project.toml"
 
 
 class QuietRuntime:
-    def __init__(self, *_args):
+    def __init__(self, *_args, **_kwargs):
         pass
 
     async def open(self):
