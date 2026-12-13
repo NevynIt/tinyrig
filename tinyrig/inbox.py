@@ -232,6 +232,8 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
               <circle id="keep-handle" r="6.2" class="keep-handle"/>
             </svg>
             <div class="dial-reading"><strong id="remaining">–</strong><span>left</span><output id="dial-state">Loading allowance</output></div>
+            <button type="button" class="dial-detent" id="dial-linear" aria-label="Set linear pacing"
+                    aria-pressed="false" title="Linear pacing" disabled></button>
             <input id="dial-speed" type="range" min="0" max="100" value="50" aria-label="Burn rate, outer dial" disabled>
             <input id="dial-target" type="range" min="0" max="100" value="0" step="any"
                    aria-label="Percentage to keep at reset, inner dial" disabled>

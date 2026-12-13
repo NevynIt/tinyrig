@@ -4,6 +4,7 @@ const panel = document.querySelector("#budget");
 const get = (id) => panel.querySelector("#" + id);
 const face = panel.querySelector(".dial-face");
 const speed = get("dial-speed");
+const linear = get("dial-linear");
 const target = get("dial-target");
 const startAngle = 140;
 const sweep = 260;
@@ -82,12 +83,14 @@ function renderControls(preview = false) {
   get("budget-target").textContent = percent(Number(target.value));
   speed.setAttribute("aria-valuetext", speed.value === "0" ? "Stop" : speed.value === "100" ? "Use now" : percent(Number(speed.value)));
   target.setAttribute("aria-valuetext", percent(Number(target.value)) + " left at reset");
+  linear.setAttribute("aria-pressed", Number(speed.value) === 50);
   renderPlan(preview ? previewPlan() : snapshot?.ideal_used_percent);
   if (snapshot) previewPacing(Number(speed.value), Number(target.value));
 }
 
 function renderBudget() {
   speed.disabled = target.disabled = !snapshot;
+  linear.disabled = !snapshot || saving;
   const reset = get("budget-reset");
   if (Number.isFinite(snapshot?.resets_at)) {
     const date = new Date(snapshot.resets_at * 1000);
@@ -199,8 +202,13 @@ for (const input of [speed, target]) {
     scheduleSave();
   });
 }
+linear.addEventListener("click", () => {
+  speed.value = "50";
+  pending.add(speed);
+  scheduleSave();
+});
 face.addEventListener("pointerdown", (event) => {
-  if (!snapshot || saving || event.button !== 0 || !event.isPrimary) return;
+  if (event.target === linear || !snapshot || saving || event.button !== 0 || !event.isPrimary) return;
   const bounds = get("dial-graphic").getBoundingClientRect();
   const {position, radius} = coordinates(event, bounds);
   if (radius < 39 || radius > 127) return;

@@ -168,6 +168,33 @@ h1 {
 }
 .dial-reading strong { font-size: 2.15rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .dial-reading output { margin-top: .2rem; max-width: 7rem; color: var(--pace); text-align: center; }
+.dial-detent {
+  position: absolute;
+  left: 50%;
+  top: 9%;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.dial-detent::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+  opacity: .8;
+}
+.dial-detent[aria-pressed="true"]::before { background: var(--surface); }
+.dial-detent:hover:not(:disabled) { background: var(--shadow); }
+.dial-detent:disabled { cursor: default; }
 .dial-face input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
 .dial-face:has(#dial-speed:focus-visible) .speed-handle,
 .dial-face:has(#dial-target:focus-visible) .keep-handle { stroke: var(--ink); stroke-width: 3px; }
