@@ -43,6 +43,38 @@ def test_seat_priority_applies_when_a_turn_slot_frees(tmp_path):
     asyncio.run(verify())
 
 
+def test_warm_seat_gets_ordinary_slot_before_cold_seat(tmp_path):
+    async def verify():
+        factory = project()
+        factory = replace(factory, budget=replace(factory.budget, max_concurrent=1, prefer_warm_seats=True))
+        clock = Clock()
+        engine = Engine(factory, tmp_path / "queue.db", clock)
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            await send(engine, "builder", "First build")
+            await engine.step()
+            _, thread, turn, *_ = runtime.turns[-1]
+            await runtime.complete(thread, turn)
+            await engine.step()
+            assert engine.warm_seats() == {"builder"}
+
+            await send(engine, "architect", "Cold work")
+            await send(engine, "builder", "Follow-up build")
+            await engine.dispatch("inbox.send", {"body": "Operator question"})
+            for expected in ("strategist", "builder", "architect"):
+                await engine.step()
+                seat, thread, turn, *_ = runtime.turns[-1]
+                assert seat == expected
+                await runtime.complete(thread, turn)
+            clock.now += 46 * 60
+            assert not engine.warm_seats()
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_operator_and_strategist_routes_lead_when_pacing_allows_delivery(tmp_path):
     async def verify():
         factory = project()

@@ -148,6 +148,7 @@ class BudgetPolicy:
     remaining_at_reset: float = 0
     max_concurrent: int = 3
     auto_redeem_reset: bool = False
+    prefer_warm_seats: bool = False
 
 
 @dataclass(frozen=True)
@@ -530,5 +531,6 @@ def load(factory_path: Path, project_path: Path) -> Project:
         WatchdogPolicy(number(watchdog["interval_minutes"], "watchdog.interval_minutes", 0.01, 1440)),
         BudgetPolicy(enabled=boolean(budget["enabled"], "budget.enabled"),
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
-                     max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16)),
+                     max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16),
+                     prefer_warm_seats=boolean(budget["prefer_warm_seats"], "budget.prefer_warm_seats")),
     )

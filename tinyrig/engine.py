@@ -19,6 +19,7 @@ from .tasks import TaskBoard
 LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
 POLL_LIMITS_SECONDS = 60
+WARM_SEAT_SECONDS = 45 * 60
 TURN_PENDING = "starting"
 CHECKING_THREAD = "Checking Codex thread before delivery"
 ADMIN = "human"
@@ -455,7 +456,22 @@ class Engine:
     def turn_slot_limit(budget, forced):
         return budget["configured_max_concurrent" if forced else "max_concurrent"]
 
-    def delivery_order(self, name, entry, discretionary):
+    def warm_seats(self):
+        if not self.project.budget.prefer_warm_seats:
+            return set()
+        now = self.now()
+        warm = set()
+        for row in self.db.execute("""
+            SELECT seats.name, seats.thread, settings.value FROM seats
+            JOIN settings ON settings.key = 'seat.warm:' || seats.name
+        """):
+            record = json.loads(row["value"])
+            if record and record["thread"] == row["thread"] and record["finished"] is not None:
+                if 0 <= now - record["finished"] < WARM_SEAT_SECONDS:
+                    warm.add(row["name"])
+        return warm
+
+    def delivery_order(self, name, entry, discretionary, warm):
         forced = bool(entry and entry["forced"])
         route_priority = 0
         if entry and (discretionary or forced):
@@ -465,13 +481,14 @@ class Engine:
                 route_priority = 1
         seat = self.project.seats.get(name)
         return (-route_priority, not forced, entry["forced_at"] if forced else 0,
-                -entry["priority"] if entry else 0, -seat.priority if seat else 0,
+                -entry["priority"] if entry else 0, name not in warm, -seat.priority if seat else 0,
                 entry["id"] if entry else float("inf"))
 
-    def ordered_queue(self, seat=None, *, budget=None):
+    def ordered_queue(self, seat=None, *, budget=None, warm=None):
         budget = self.budget() if budget is None else budget
+        warm = self.warm_seats() if warm is None else warm
         return sorted(self.store.queue_order(seat),
-                      key=lambda row: self.delivery_order(row["recipient"], row, budget["discretionary"]))
+                      key=lambda row: self.delivery_order(row["recipient"], row, budget["discretionary"], warm))
 
     def preparing_delivery(self, row):
         # Give the first session check one slot until it answers or times out. Recovery retries can wait.
@@ -484,11 +501,12 @@ class Engine:
         budget = self.budget()
         busy = self.occupied_turn_slots()
         reserved = 0
+        warm = self.warm_seats()
         heads = {}
-        for message in self.ordered_queue(budget=budget):
+        for message in self.ordered_queue(budget=budget, warm=warm):
             heads.setdefault(message["recipient"], message)
         for name in sorted(self.project.seats,
-                           key=lambda seat: self.delivery_order(seat, heads.get(seat), budget["discretionary"])):
+                           key=lambda seat: self.delivery_order(seat, heads.get(seat), budget["discretionary"], warm)):
             row = self.store.seat(name)
             if row["stopped"] or row["active_turn"]:
                 continue
@@ -585,6 +603,8 @@ class Engine:
             self.db.execute("UPDATE seats SET active_turn=? WHERE name=?", (turn, name))
             self.db.execute("UPDATE messages SET state='delivered', turn=? WHERE id=?", (turn, message_id))
             self.store.record_turn_started()
+            if self.project.budget.prefer_warm_seats:
+                self.store.save_setting(f"seat.warm:{name}", {"thread": thread, "turn": turn, "finished": None})
         self.sessions.watch(thread, turn)
         self.standing_seen[thread] = authorizations
         return True
@@ -776,6 +796,10 @@ class Engine:
                     break
         cooldown = self.capacity_wait(thread, error) if not completed and not row["stopped"] else None
         with self.db:
+            if self.project.budget.prefer_warm_seats:
+                recent = self.store.setting(f"seat.warm:{name}")
+                if recent and recent["thread"] == thread and recent["turn"] == turn_id:
+                    self.store.save_setting(f"seat.warm:{name}", recent | {"finished": self.now()} if completed else None)
             available = completed or not provider_blocked(error)
             state = "recovering" if cooldown else "idle" if available else "error"
             if row["stopped"]:
@@ -1199,6 +1223,7 @@ class Engine:
                 raise ValueError("Choose a model and reasoning level that Codex currently offers")
             with self.db:
                 self.store.save_setting(f"seat.model:{name}", settings)
+                self.store.save_setting(f"seat.warm:{name}", None)
 
         seats = [self.effective_seat(seat) for seat in self.project.seats]
         return {"seat": name, "catalogue": catalogue, "seats": [
