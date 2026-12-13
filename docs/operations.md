@@ -168,6 +168,8 @@ Open **Queued messages** in the Inbox activity menu to see the sender, recipient
 | Cancel a waiting message | `tinyrig queue cancel 42 --reason "Superseded by message 43"` |
 | Promote a message and interrupt a turn | `tinyrig queue interrupt 42` or `tinyrig queue interrupt 42 --seat BUILDER` |
 
+When a seat gets a turn, TinyRig delivers the waiting messages for that seat together in priority order, with each sender and message ID intact. Messages that arrive during the turn wait for its next turn. Operator force-sends and session handovers each use their own turn. Queue inspection shows each active message and its delivery receipt.
+
 ### Local inference seats
 
 Use a loopback Responses API server for local seats. Set its endpoint, slot count and context per slot in the project configuration.

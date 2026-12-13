@@ -213,6 +213,11 @@ class Store:
             FROM pending
         """, (recipient, recipient)).fetchall()
 
+    def turn_messages(self, thread, turn):
+        return self.db.execute(
+            "SELECT * FROM messages WHERE thread=? AND turn=? ORDER BY id", (thread, turn),
+        ).fetchall()
+
     def reorder_queue(self, ids):
         prior = self.db.execute("""
             SELECT id FROM messages WHERE state='queued' AND queue_priority > 0

@@ -38,9 +38,9 @@ def test_maintenance_update_has_its_own_inbox_and_seat_identity(tmp_path):
                 assert "<strong>You</strong>" in body and "Review the labels." in body
                 assert "<strong>Maintenance</strong>" in body and "The harness is ready." in body
             await engine.step()
-            await native.complete("strategist")
             turn = native.active["strategist"]
-            assert "from maintenance" in turn.text and "Only the controlling human" in turn.text
+            assert "from human" in turn.text and "from maintenance" in turn.text
+            assert "Only the controlling human" in turn.text
             with pytest.raises(ValueError, match="unavailable"):
                 await native.call("strategist", "maintenance.send", body="Impersonation attempt.")
             objectives = await native.call("strategist", "objective.list")

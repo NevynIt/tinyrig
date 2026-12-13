@@ -18,7 +18,7 @@ OPERATIONS = {
                                  {"packages": TEXTS}, {}),
     "message.send": ("message", "Send a message to a seat. The Strategist can also address the human. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
-    "queue.list": (None, "Inspect a seat’s active delivery and incoming queue. Results contain message IDs, bodies "
+    "queue.list": (None, "Inspect a seat’s active deliveries and incoming queue. Results contain message IDs, bodies "
                    "and wait reasons. Use next_offset to page.", {"seat": TEXT}, {"limit": INT, "offset": INT}),
     "queue.reorder": ("task_manage", "Deliver the listed queued IDs first, in the requested order where possible. "
                       "Earlier messages from the same sender to the same seat keep their place ahead of a promoted message.",

@@ -147,12 +147,51 @@ def test_operator_and_strategist_routes_lead_when_pacing_allows_delivery(tmp_pat
             page = await engine.dispatch("inbox.queue", {})
             assert [row["id"] for row in page["queued"]] == [row["id"] for row in expected]
 
-            for message in expected:
+            for batch in ((first, second, peer), (strategist, followup, pm_peer), (builder,)):
                 await engine.step()
-                receipt = engine.store.message(message["id"])
-                assert receipt["state"] == "delivered"
-                assert receipt["turn"] == runtime.turns[-1][2]
-                await runtime.complete(receipt["thread"], receipt["turn"])
+                _, thread, turn, text, _ = runtime.turns[-1]
+                offsets = [text.index(f"TinyRig message {message['id']} ") for message in batch]
+                assert offsets == sorted(offsets)
+                for message in batch:
+                    receipt = engine.store.message(message["id"])
+                    assert (receipt["state"], receipt["thread"], receipt["turn"]) == ("delivered", thread, turn)
+                await runtime.complete(thread, turn)
+                await engine.step()
+                assert all(engine.store.message(message["id"])["state"] == "processed" for message in batch)
+            assert len(runtime.turns) == 4
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_one_turn_delivers_a_snapshot_and_keeps_each_receipt(tmp_path):
+    async def verify():
+        engine = Engine(project(), tmp_path / "snapshot.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            first = await send(engine, "formatter", "First observation")
+            with engine.db:
+                peer = engine.store.enqueue("architect", "formatter", "Peer update")
+            second = await send(engine, "formatter", "Second observation")
+            await engine.dispatch("queue.reorder", {"ids": [second["id"]]})
+            await engine.step()
+            _, thread, turn, text, _ = runtime.turns[-1]
+            assert text.index("First observation") < text.index("Second observation") < text.index("Peer update")
+            assert text.count("Current standing authorizations") == 1
+            active = (await engine.dispatch("queue.list", {"seat": "formatter"}))["active_deliveries"]
+            assert {row["id"] for row in active} == {first["id"], second["id"], peer["id"]}
+            assert {row["turn"] for row in active} == {turn}
+            later = await send(engine, "formatter", "Arrived during the turn")
+            await engine.step()
+            assert len(runtime.turns) == 1
+            assert engine.store.message(later["id"])["state"] == "queued"
+            await runtime.complete(thread, turn, status="failed")
+            await engine.step()
+            assert all(engine.store.message(row["id"])["state"] == "failed" for row in active)
+            assert "Arrived during the turn" in runtime.turns[-1][3]
+            assert engine.store.message(later["id"])["turn"] != turn
         finally:
             await engine.close()
 
@@ -241,12 +280,16 @@ def test_pm_can_interrupt_a_turn_for_urgent_messages_within_pacing(tmp_path, rec
             await engine.step()
             assert engine.store.message(working["id"])["state"] == "failed"
             assert f"prioritize message {second['id']}" in engine.store.message(working["id"])["error"]
-            assert engine.store.message(first["id"])["state"] == "delivered"
+            first_delivery, urgent = (engine.store.message(message["id"]) for message in (first, second))
+            assert first_delivery["state"] == urgent["state"] == "delivered"
+            assert first_delivery["turn"] == urgent["turn"]
+            text = runtime.turns[-1][3]
+            assert text.index("Earlier on the same route") < text.index("Urgent")
             assert engine.store.message(unrelated["id"])["state"] == "queued"
             seat = engine.seat_status(recipient)
             await runtime.complete(seat["thread"], seat["active_turn"])
             await engine.step()
-            assert engine.store.message(second["id"])["state"] == "delivered"
+            assert engine.store.message(second["id"])["state"] == "processed"
         finally:
             await engine.close()
 
@@ -294,9 +337,16 @@ def test_native_project_manager_can_read_a_seats_queue(tmp_path, native_provider
         await engine.open(runtime)
         try:
             await send(engine, "formatter", "Formatter queue canary.")
-            await send(engine, "project_manager", "Inspect the formatter queue.")
+            first = await send(engine, "project_manager", "Inspect the formatter queue.")
+            second = await send(engine, "project_manager", "Include the oldest receipt.")
             await engine.step()
             await asyncio.wait_for(completed.wait(), 10)
+            assert any("Inspect the formatter queue." in str(request.get("input"))
+                       and "Include the oldest receipt." in str(request.get("input"))
+                       for request in native_provider.captures)
+            await engine.step()
+            both = [engine.store.message(message["id"]) for message in (first, second)]
+            assert all(row["state"] == "processed" for row in both) and both[0]["turn"] == both[1]["turn"]
             assert called, [(list(payload), [(item.get("type"), item.get("name")) for item in payload.get("tools", [])])
                             for payload in native_provider.captures]
             provider_tools = [{item.get("name") for item in payload.get("tools", [])}

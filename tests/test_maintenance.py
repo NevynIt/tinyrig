@@ -80,6 +80,7 @@ def test_strategist_maintains_standing_authorizations_in_its_own_words(demo):
             updated = await native.call("strategist", "standing.set", body=paraphrase)
             assert updated["body"] == paraphrase
             assert (database.parent / FILENAME).stat().st_mode & 0o777 == 0o600
+            await engine.dispatch("inbox.send", {"body": "Review the updated authorization."})
             await native.complete("strategist")
             assert updated["body"] in native.active["strategist"].text
             assert (await native.call("project_manager", "standing.show"))["body"] == updated["body"]

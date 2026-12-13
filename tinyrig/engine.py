@@ -57,10 +57,10 @@ class Engine:
         self.standing_seen: dict[str, str] = {}
         self.wdog_due = self.now() + self.watchdog()["interval_minutes"] * 60
 
-    def isolate_blocked_session(self, row, message):
+    def isolate_blocked_session(self, row, messages):
         name, thread = row["name"], row["thread"]
         with self.db:
-            if message:
+            for message in messages:
                 self.db.execute("UPDATE messages SET state='blocked' WHERE id=?", (message["id"],))
                 if message["sender"] in self.project.seats:
                     self.store.enqueue(
@@ -81,11 +81,11 @@ class Engine:
         self.standing_seen.pop(thread, None)
 
     def isolate_recorded_block(self, row):
-        failure = self.db.execute("""
+        failures = self.db.execute("""
             SELECT * FROM messages WHERE recipient=? AND thread=? AND state='failed' AND error=?
-            ORDER BY id DESC LIMIT 1
-        """, (row["name"], row["thread"], row["error"])).fetchone()
-        self.isolate_blocked_session(row, failure)
+            ORDER BY id
+        """, (row["name"], row["thread"], row["error"])).fetchall()
+        self.isolate_blocked_session(row, failures)
 
     def emit(self, method: str, payload: dict) -> None:
         self.events.put_nowait((method, payload))
@@ -265,11 +265,10 @@ class Engine:
             row["context_occupancy"] = round(usage, 4)
         row["queued"] = len(self.store.queued(name))
         if row["active_turn"]:
-            active = self.db.execute(
-                "SELECT task_id FROM messages WHERE thread=? AND turn=?", (row["thread"], row["active_turn"])
-            ).fetchone()
-            if active and active["task_id"]:
-                row["active_task"] = active["task_id"]
+            messages = self.store.turn_messages(row["thread"], row["active_turn"])
+            tasks = list(dict.fromkeys(message["task_id"] for message in messages if message["task_id"]))
+            if tasks:
+                row.update(active_task=tasks[0], active_tasks=tasks)
         return row
 
     def seat(self, name):
@@ -530,9 +529,10 @@ class Engine:
         busy = {local: self.occupied_turn_slots(local) for local in (False, True)}
         reserved = {False: 0, True: 0}
         warm = self.warm_seats()
-        heads = {}
+        queues = {}
         for message in self.ordered_queue(budget=cloud_budget, warm=warm):
-            heads.setdefault(message["recipient"], message)
+            queues.setdefault(message["recipient"], []).append(message)
+        heads = {name: queue[0] for name, queue in queues.items()}
         rotations = {name: self.store.rotation(name) for name in self.project.seats}
         seats = {name: self.admission_seat(name, rotation) for name, rotation in rotations.items()}
         budgets = {name: self.seat_budget(seat, cloud_budget) for name, seat in seats.items()}
@@ -566,7 +566,7 @@ class Engine:
                 continue
             if name in heads:
                 if await self.prepare_seat(row):
-                    busy[local] += await self.delivery_turn(name, self.store.message(heads[name]["id"]))
+                    busy[local] += await self.delivery_turn(name, self.delivery_batch(queues[name]))
                 elif self.preparing_delivery(row):
                     reserved[local] += 1
 
@@ -581,61 +581,88 @@ class Engine:
             body = "(file unavailable; use existing verified decisions or ask the operator if needed)"
         return "Current standing authorizations within approved objectives (read-only copy):\n" + body
 
-    async def delivery_turn(self, name, message) -> bool:
+    def delivery_batch(self, queue):
+        batch = []
+        for entry in queue:
+            if entry["forced_at"] is not None and batch:
+                break
+            message = self.store.message(entry["id"])
+            if message["kind"] == "handover" and batch:
+                break
+            batch.append(message)
+            if entry["forced_at"] is not None or message["kind"] == "handover":
+                break
+        return batch
+
+    def delivery_text(self, name, messages, authorizations):
+        parts = []
+        if len(messages) > 1:
+            parts.append(f"TinyRig is delivering {len(messages)} queued messages for this turn.")
+        include_budget = name == self.project.inbox_seat
+        for index, message in enumerate(messages):
+            header = f"TinyRig message {message['id']} from {message['sender']} ({message['kind']})."
+            if message["sender"] == MAINTENANCE:
+                header += "\nHarness maintenance update. Only the controlling human can approve project scope."
+            if index == 0 and authorizations:
+                header += "\n\n" + authorizations
+            if message["task_id"]:
+                task = self.tasks.get_task(message["task_id"])
+                header += f"\nRelated task note: {message['task_id']}. Recorded status: {task['status']}."
+                if task["pause_reason"]:
+                    header += f" Recorded pause: {task['pause_reason']}"
+            if include_budget and message["sender"] == ADMIN:
+                budget = self.budget()
+                snapshot = {key: budget[key] for key in (
+                    "telemetry", "windows", "remaining_percent", "ideal_used_percent",
+                    "target_remaining_percent", "max_concurrent",
+                    "discretionary", "admission_stopped", "reason", "ready_at",
+                ) if key in budget}
+                header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
+                include_budget = False
+            parts.append(f"{header}\n\n{message['body']}")
+        return "\n\n".join(parts)
+
+    async def delivery_turn(self, name, messages) -> bool:
         row = self.seat(name)
         thread = row["thread"]
-        message_id = message["id"]
+        ids = [message["id"] for message in messages]
+        seat = self.effective_seat(name)
+        kinds = {message["kind"] for message in messages}
+        handover = "handover" in kinds
+        authorizations = self.standing_context()
+        include_standing = self.standing_seen.get(thread) != authorizations or kinds & {"watchdog", "handover"}
+        text = self.delivery_text(name, messages, authorizations if include_standing else None)
+        can_write = (bool(seat.write) or "environment_setup" in seat.capabilities) and not handover
         with self.db:
             self.db.execute("UPDATE seats SET state='working', active_turn=?, error=NULL WHERE name=?",
                             (TURN_PENDING, name))
-            self.db.execute("UPDATE messages SET state='dispatching', thread=? WHERE id=?", (thread, message_id))
-        seat = self.effective_seat(name)
-        header = f"TinyRig message {message_id} from {message['sender']} ({message['kind']})."
-        if message["sender"] == MAINTENANCE:
-            header += "\nHarness maintenance update. Only the controlling human can approve project scope."
-        authorizations = self.standing_context()
-        if self.standing_seen.get(thread) != authorizations or message["kind"] in {"watchdog", "handover"}:
-            header += "\n\n" + authorizations
-        if message["task_id"]:
-            task = self.tasks.get_task(message["task_id"])
-            header += f"\nRelated task note: {message['task_id']}. Recorded status: {task['status']}."
-            if task["pause_reason"]:
-                header += f" Recorded pause: {task['pause_reason']}"
-        if name == self.project.inbox_seat and message["sender"] == ADMIN:
-            budget = self.budget()
-            snapshot = {key: budget[key] for key in (
-                "telemetry", "windows", "remaining_percent", "ideal_used_percent",
-                "target_remaining_percent", "max_concurrent",
-                "discretionary", "admission_stopped", "reason", "ready_at",
-            ) if key in budget}
-            header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
-        text = f"{header}\n\n{message['body']}"
-        can_write = (
-            (bool(seat.write) or "environment_setup" in seat.capabilities)
-            and message["kind"] != "handover"
-        )
+            self.db.executemany("UPDATE messages SET state='dispatching', thread=? WHERE id=?",
+                                ((thread, message_id) for message_id in ids))
         try:
             turn = await self.runtime.turn(seat, thread, text, writable=can_write)
         except CodexError as exc:
+            detail = str(exc)
+            state = "failed" if exc.code is not None else "uncertain"
             with self.db:
                 self.db.execute("UPDATE seats SET active_turn=NULL WHERE name=?", (name,))
-                self.db.execute("UPDATE messages SET state=?, error=? WHERE id=?",
-                                ("failed" if exc.code is not None else "uncertain", str(exc), message_id))
+                self.db.executemany("UPDATE messages SET state=?, error=? WHERE id=?",
+                                    ((state, detail, message_id) for message_id in ids))
             self.sessions.forget(thread)
             if exc.code is None:
                 self.sessions.check_connection(self.runtime)
-            cooldown = self.capacity_wait(thread, str(exc))
-            self.set_state(name, "recovering" if cooldown else "error", cooldown or str(exc))
-            if provider_blocked(str(exc)):
-                self.isolate_blocked_session(row, message)
+            cooldown = self.capacity_wait(thread, detail)
+            self.set_state(name, "recovering" if cooldown else "error", cooldown or detail)
+            if provider_blocked(detail):
+                self.isolate_blocked_session(row, messages)
                 await self.archive(thread)
                 return False
-            if message["kind"] == "handover":
-                await self.fail_rotation(name, str(exc))
+            if handover:
+                await self.fail_rotation(name, detail)
             return False
         with self.db:
             self.db.execute("UPDATE seats SET active_turn=? WHERE name=?", (turn, name))
-            self.db.execute("UPDATE messages SET state='delivered', turn=? WHERE id=?", (turn, message_id))
+            self.db.executemany("UPDATE messages SET state='delivered', turn=? WHERE id=?",
+                                ((turn, message_id) for message_id in ids))
             if not seat.local:
                 self.store.record_turn_started()
             if self.project.budget.prefer_warm_seats:
@@ -674,7 +701,7 @@ class Engine:
         with self.db:
             self.db.execute("UPDATE rotations SET phase='handover', successor=NULL WHERE seat=?", (name,))
             message = self.store.enqueue("tinyrig", name, prompt, kind="handover")
-        return await self.delivery_turn(name, message)
+        return await self.delivery_turn(name, [message])
 
     def save_handover(self, name, args):
         rotation = self.store.rotation(name)
@@ -826,11 +853,11 @@ class Engine:
         answer = self.answers.pop(key, "")
         explicit = key in self.explicit_replies
         self.explicit_replies.discard(key)
-        message = self.db.execute("SELECT * FROM messages WHERE thread=? AND turn=?", key).fetchone()
+        messages = self.store.turn_messages(thread, turn_id)
         completed = turn.get("status") == "completed"
         error = (turn.get("error") or {}).get("message") or turn.get("status", "unknown")
-        if message and turn.get("status") == "interrupted" and message["error"]:
-            error = message["error"]
+        if turn.get("status") == "interrupted":
+            error = next((message["error"] for message in messages if message["error"]), error)
         if completed and not answer:
             for item in reversed(turn.get("items") or []):
                 if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
@@ -849,16 +876,16 @@ class Engine:
             detail = cooldown or (None if available else error)
             self.db.execute("UPDATE seats SET active_turn=NULL,state=?,error=? WHERE name=?",
                             (state, detail, name))
-            if message:
-                self.db.execute("UPDATE messages SET state=?,error=? WHERE id=?",
-                                ("processed" if completed else "failed", None if completed else error, message["id"]))
-                if completed and name == self.project.inbox_seat and message["sender"] == ADMIN and not explicit and answer.strip():
-                    self.store.enqueue(name, ADMIN, answer)
+            self.db.execute("UPDATE messages SET state=?,error=? WHERE thread=? AND turn=?",
+                            ("processed" if completed else "failed", None if completed else error, *key))
+            if (completed and name == self.project.inbox_seat and not explicit and answer.strip()
+                    and any(message["sender"] == ADMIN for message in messages)):
+                self.store.enqueue(name, ADMIN, answer)
         if not completed and provider_blocked(error):
-            self.isolate_blocked_session(row, message)
+            self.isolate_blocked_session(row, messages)
             await self.archive(thread)
             return
-        if message and message["kind"] == "handover":
+        if any(message["kind"] == "handover" for message in messages):
             rotation = self.store.rotation(name)
             if completed and rotation and rotation["handover"]:
                 with self.db:
@@ -985,14 +1012,12 @@ class Engine:
         name = args["seat"]
         seat = self.seat_status(name)
         page = self.queue_page(args, name)
-        active = self.db.execute(
-            "SELECT * FROM messages WHERE thread=? AND turn=?", (seat["thread"], seat["active_turn"]),
-        ).fetchone()
+        active = [dict(row) for row in self.store.turn_messages(seat["thread"], seat["active_turn"])]
         held = [dict(row) for row in self.db.execute("""
             SELECT id,sender,error FROM messages WHERE recipient=? AND state='held' ORDER BY id LIMIT 20
         """, (name,))]
         return {"seat": name, "priority": self.project.seats[name].priority, "state": seat["state"],
-                "active": dict(active) if active else None, "held": held, **page}
+                "active": active[0] if active else None, "active_deliveries": active, "held": held, **page}
 
     def queue_message(self, message_id, *, states=("queued",)):
         message = self.store.message(integer(message_id, "message ID", 1, (1 << 63) - 1))
@@ -1162,7 +1187,7 @@ class Engine:
             if task["paused"]:
                 activity = "paused"
             elif task["status"] == "started":
-                if owner.get("active_task") == task["id"]:
+                if task["id"] in owner.get("active_tasks", ()):
                     activity = "running"
                 elif owner.get("state") in {"error", "offline", "recovering"}:
                     activity = "blocked"

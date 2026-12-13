@@ -452,10 +452,11 @@ def test_pm_delivers_notes_and_independent_results_after_block_without_watchdog(
             assert fresh["thread"] != thread and fresh["generation"] == 2
             [question] = [entry for entry in runtime.turns if entry[1] == fresh["thread"]]
             assert "Who should I tell about the pause?" in question[3] and "Review evidence." not in question[3]
+            assert "Checked the quick start offline." in question[3]
+            assert engine.store.message(independent)["turn"] == fresh["active_turn"]
             await runtime.complete(fresh["thread"], fresh["active_turn"])
             await engine.step()
-            assert engine.store.message(independent)["state"] == "delivered"
-            assert "Checked the quick start offline." in runtime.turns[-1][3]
+            assert engine.store.message(independent)["state"] == "processed"
             assert (await engine.dispatch("task.show", {"id": task}))["pause_reason"] == "Wait for a decision."
             assert engine.db.execute("SELECT COUNT(*) FROM messages WHERE kind='watchdog'").fetchone()[0] == 0
             with pytest.raises(ValueError, match="blocked"):
