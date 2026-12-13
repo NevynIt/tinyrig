@@ -20,6 +20,7 @@ STATIC = {
     "inbox.css": "text/css",
     "inbox.js": "text/javascript",
     "inbox-dials.js": "text/javascript",
+    "inbox-budget-history.js": "text/javascript",
     "inbox-theme.js": "text/javascript",
 }
 SECURITY_HEADERS = {
@@ -241,6 +242,14 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
             <span><i class="plan-swatch"></i> Plan <strong id="budget-plan">–</strong></span>
             <span><i class="keep-swatch"></i> Keep at reset <output id="budget-target">–</output></span>
           </div>
+          <p class="budget-reset">Next allowance reset <time id="budget-reset">–</time></p>
+          <figure class="budget-history">
+            <figcaption>Last 24 hours · 15-minute samples</figcaption>
+            <canvas id="budget-history" width="600" height="270" tabindex="0"
+                    role="img" aria-label="Turns per minute and allowance left over time"></canvas>
+            <div class="history-legend"><span>Turns/min</span><span>Allowance left</span><span>Linear baseline</span></div>
+            <output id="budget-history-detail">Loading history…</output>
+          </figure>
         </section>
       </details>
       <button id="theme" type="button" aria-label="Switch to dark theme" hidden>☾</button>
@@ -573,12 +582,15 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     def budget_response(status: dict) -> web.Response:
         public = (
             "speed_position", "target_remaining_percent", "remaining_percent", "used_percent", "ideal_used_percent",
-            "pacing_elapsed_fraction", "available_now_percent", "reason",
+            "pacing_elapsed_fraction", "available_now_percent", "reason", "resets_at",
         )
         return web.json_response({key: status.get(key) for key in public})
 
     async def budget(_request: web.Request) -> web.Response:
         return budget_response(await dispatch("budget.status", {}, "human"))
+
+    async def budget_history(_request: web.Request) -> web.Response:
+        return web.json_response(await dispatch("budget.history", {}, "human"))
 
     async def adjust_budget(request: web.Request) -> web.Response:
         if not _same_origin(request):
@@ -643,10 +655,11 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     app.router.add_get("/standing", standing)
     app.router.add_post("/standing", save_standing)
     app.router.add_get("/budget", budget)
+    app.router.add_get("/budget/history", budget_history)
     app.router.add_post("/budget", adjust_budget)
     app.router.add_get("/messages", history)
     app.router.add_post("/messages", send)
-    app.router.add_get(r"/{file:inbox\.css|inbox\.js|inbox-dials\.js|inbox-theme\.js}", static)
+    app.router.add_get(r"/{file:inbox\.css|inbox\.js|inbox-dials\.js|inbox-budget-history\.js|inbox-theme\.js}", static)
     return app
 
 

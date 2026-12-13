@@ -89,6 +89,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert response.status == 200
             page = await response.text()
             assert "Project &amp; partner" in page
+            assert 'id="budget-history"' in page and 'id="budget-reset"' in page
             assert 'href="task-summary">Tell me more</a>' in page
             assert 'href="objectives">Objectives</a>' in page
             assert 'href="standing">Standing authorizations</a>' in page

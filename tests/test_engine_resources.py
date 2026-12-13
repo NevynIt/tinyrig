@@ -8,6 +8,7 @@ import pytest
 from tinyrig import governor
 from tinyrig.config import BudgetPolicy, load
 from tinyrig.engine import Engine
+from tinyrig.store import BUDGET_BUCKET_SECONDS, Store
 from tinyrig.deployment import Deployment
 from tinyrig.operations import HANDOVER_FIELDS
 
@@ -102,6 +103,7 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
         return governor.budget_status(policy, allowance, clock, paused=paused, target=10, override=override)
 
     paced = status(allowance)
+    assert paced["resets_at"] == start + WEEK
     assert paced["discretionary"] and paced["ideal_used_percent"] == 54
     assert paced["catch_up_percent"] == 24 and paced["available_percent_per_hour"] > 0
     assert not status(allowance, paused=True)["discretionary"]
@@ -775,3 +777,41 @@ def test_restart_continues_rotation_when_handover_is_already_saved(tmp_path):
             await resumed.close()
 
     asyncio.run(verify())
+
+
+def test_allowance_history_records_turn_rates_and_breaks_at_reset(tmp_path):
+    clock = Clock()
+    interval = BUDGET_BUCKET_SECONDS
+    start = int(clock.now) // interval * interval
+    reset = start + 3 * interval
+    clock.now = start + 60
+    database = tmp_path / "budget.db"
+    store = Store(database, [], clock, "demo")
+
+    def observe(used, next_reset):
+        store.record_allowance({"observed_at": clock.now, "windows": [
+            {"resets_at": next_reset, "used_percent": used, "duration_minutes": 10080},
+        ]})
+
+    with store.db:
+        store.record_turn_started()
+        store.record_turn_started()
+        observe(20, reset)
+        observe(15, reset)
+        clock.now = start + interval + 10
+        observe(10, reset)
+        clock.now = reset + 120
+        observe(1, reset + WEEK)
+        store.record_turn_started()
+    store.db.close()
+
+    store = Store(database, [], clock, "demo")
+    try:
+        points = store.budget_history()
+        assert [point["time"] for point in points] == [start + n * interval for n in range(4)]
+        assert [point["turns_per_minute"] for point in points] == [.133, 0, 0, .5]
+        assert [point["remaining_percent"] for point in points] == [80, 80, None, 99]
+        assert [point["resets_at"] for point in points] == [reset, reset, None, reset + WEEK]
+        assert [point["duration_minutes"] for point in points] == [10080, 10080, None, 10080]
+    finally:
+        store.db.close()

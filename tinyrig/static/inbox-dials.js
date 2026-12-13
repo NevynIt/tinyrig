@@ -1,3 +1,5 @@
+import "./inbox-budget-history.js";
+
 const panel = document.querySelector("#budget");
 const get = (id) => panel.querySelector("#" + id);
 const face = panel.querySelector(".dial-face");
@@ -8,6 +10,7 @@ const sweep = 260;
 const endAngle = startAngle + sweep;
 const center = {x: 135, y: 120};
 const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const resetTime = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
 let snapshot;
 let dragged;
 let dragBounds;
@@ -85,6 +88,15 @@ function renderControls(preview = false) {
 
 function renderBudget() {
   speed.disabled = target.disabled = !snapshot;
+  const reset = get("budget-reset");
+  if (Number.isFinite(snapshot?.resets_at)) {
+    const date = new Date(snapshot.resets_at * 1000);
+    reset.dateTime = date.toISOString();
+    reset.textContent = resetTime.format(date);
+  } else {
+    reset.removeAttribute("datetime");
+    reset.textContent = "–";
+  }
   if (snapshot) {
     const remaining = snapshot.remaining_percent;
     const used = snapshot.used_percent;
