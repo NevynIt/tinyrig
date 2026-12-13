@@ -17,6 +17,7 @@
   --action: #20533c;
   --on-action: #fff;
   --pace: #7041b5;
+  --pacing-guide: #966219;
   --reserve: #00766e;
   --slow: #737c79;
   --seat-neutral: #747e7b;
@@ -43,6 +44,7 @@
   --action: #3a5546;
   --on-action: #e1ece4;
   --pace: #b7a1d4;
+  --pacing-guide: #e6bf77;
   --reserve: #8ebeb3;
   --slow: #87948b;
   --seat-neutral: #a1a9a5;
@@ -185,8 +187,10 @@ h1 {
 .history-legend { display: flex; justify-content: center; flex-wrap: wrap; gap: .25rem .8rem; }
 .history-legend span:first-child { color: var(--pace); }
 .history-legend span:nth-child(2) { color: var(--reserve); }
-.history-legend span:last-child { color: var(--muted); }
-.history-legend span:last-child::before { border-top-style: dashed; opacity: .65; }
+.history-legend span:nth-child(3) { color: var(--muted); }
+.history-legend span:last-child { color: var(--pacing-guide); }
+.history-legend span:last-child::before { opacity: .65; }
+.history-legend span:nth-child(3)::before { border-top-style: dashed; opacity: .65; }
 .history-legend span::before { content: ""; display: inline-block; vertical-align: middle; width: .8rem;
   margin-inline-end: .3rem; border-top: 2px solid currentColor; }
 .budget-history output { min-height: 1.2em; margin-top: .2rem; }

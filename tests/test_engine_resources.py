@@ -297,7 +297,10 @@ def test_inbox_budget_dials_stop_new_turns_and_preserve_reset_target(tmp_path):
             await engine.step()
             assert not runtime.turns and engine.store.message(question["id"])["state"] == "queued"
 
-            full = await engine.dispatch("budget.dial", {"speed": 100})
+            with pytest.raises(ValueError, match="reset target"):
+                await engine.dispatch("budget.dial", {"speed": 100, "target": -1})
+            assert engine.budget()["speed_position"] == 0
+            full = await engine.dispatch("budget.dial", {"speed": 100, "target": 30})
             assert full["discretionary"] and full["available_now_percent"] == 10
             await engine.step()
             assert {turn[0] for turn in runtime.turns} == {"strategist", "formatter"}

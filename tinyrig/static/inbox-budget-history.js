@@ -41,7 +41,23 @@ function line(field, maximum, color, splitAtReset = false) {
   ctx.stroke();
 }
 
-function linearBaseline(color) {
+let pacing;
+
+export function plannedUsed(elapsed, speed, target) {
+  const spendable = 100 - target;
+  if (speed === 0) return 0;
+  if (speed === 100) return spendable;
+  const position = speed / 100;
+  const weight = position / (1 - position) * Math.exp(6 * (position - .5));
+  return spendable * elapsed * weight / (1 - elapsed + elapsed * weight);
+}
+
+export function previewPacing(speed, target) {
+  pacing = {speed, target};
+  if (points.length) draw();
+}
+
+function referenceLine(color, samples, dash, remainingAt) {
   const first = points[0].time;
   const last = points.at(-1).time;
   if (first === last) return;
@@ -55,7 +71,7 @@ function linearBaseline(color) {
   ctx.globalAlpha = .45;
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
-  ctx.setLineDash([6, 5]);
+  ctx.setLineDash(dash);
   ctx.beginPath();
   const segments = [...windows.entries()];
   for (const [index, [reset, {duration, observed}]] of segments.entries()) {
@@ -63,8 +79,13 @@ function linearBaseline(color) {
     const end = Math.min(reset, last, segments[index + 1]?.[1].observed ?? last);
     if (end <= start) continue;
     const plotX = (at) => plot.left + (at - first) / (last - first) * (plot.right - plot.left);
-    ctx.moveTo(plotX(start), y((reset - start) / duration, 1));
-    ctx.lineTo(plotX(end), y((reset - end) / duration, 1));
+    for (let step = 0; step <= samples; step++) {
+      const at = start + (end - start) * step / samples;
+      const position = (at - (reset - duration)) / duration;
+      const height = y(remainingAt(position), 100);
+      if (step === 0) ctx.moveTo(plotX(at), height);
+      else ctx.lineTo(plotX(at), height);
+    }
   }
   ctx.stroke();
   ctx.restore();
@@ -98,7 +119,11 @@ function draw() {
   if (points.length > 1) ctx.fillText(time.format(points[0].time * 1000), plot.left, 255);
   ctx.textAlign = "right";
   ctx.fillText(time.format(points.at(-1).time * 1000), plot.right, 255);
-  linearBaseline(allowance);
+  referenceLine(allowance, 1, [6, 5], (elapsed) => 100 * (1 - elapsed));
+  if (pacing) {
+    referenceLine(colors.getPropertyValue("--pacing-guide"), 48, [],
+      (elapsed) => 100 - plannedUsed(elapsed, pacing.speed, pacing.target));
+  }
   line("turns_per_minute", maximum, turns);
   line("remaining_percent", 100, allowance, true);
   if (selected !== null) {

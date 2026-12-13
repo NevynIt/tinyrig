@@ -1328,14 +1328,14 @@ class Engine:
             case "budget.dial":
                 if actor != ADMIN:
                     raise ValueError("Only the operator can adjust the budget dials")
-                if set(args) not in ({"speed"}, {"target"}):
-                    raise ValueError("Provide one dial adjustment")
+                if not args or args.keys() - {"speed", "target"}:
+                    raise ValueError("Provide a speed or reset target adjustment")
                 with self.db:
                     if "speed" in args:
                         self.store.save_setting("budget_speed", integer(args["speed"], "burn rate", 0, 100))
                         self.store.save_setting("budget_paused", False)
                         self.store.save_setting("budget_override", False)
-                    else:
+                    if "target" in args:
                         self.store.save_setting("budget_target", number(args["target"], "reset target", 0, 100))
                         if self.store.setting("budget_speed") is None:
                             self.store.save_setting("budget_speed", 50)

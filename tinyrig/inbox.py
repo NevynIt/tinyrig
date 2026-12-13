@@ -247,7 +247,7 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
             <figcaption>Last 24 hours · 15-minute samples</figcaption>
             <canvas id="budget-history" width="600" height="270" tabindex="0"
                     role="img" aria-label="Turns per minute and allowance left over time"></canvas>
-            <div class="history-legend"><span>Turns/min</span><span>Allowance left</span><span>Linear baseline</span></div>
+            <div class="history-legend"><span>Turns/min</span><span>Allowance left</span><span>Linear baseline</span><span>Dial plan</span></div>
             <output id="budget-history-detail">Loading history…</output>
           </figure>
         </section>
