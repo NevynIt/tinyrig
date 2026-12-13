@@ -183,7 +183,7 @@ template = "local_evidence"
 local = true
 ```
 
-Set the model ID on the template to match the server alias. The endpoint must be visible from the factory process. Register four llama.cpp slots and size its total context for all four. Keep evidence seats' file grants narrow. Local seats have their own turn slots and keep running with the cloud allowance paused. To pause a local seat, use its seat controls. Use a new seat for a provider change. Saved conversations stay with their original provider.
+Set the model ID on the template to match the server alias. The endpoint must be visible from the factory process. Register four llama.cpp slots and size its total context for all four. For Qwen4, start llama.cpp with `--reasoning on` so the model can honor the seat’s configured reasoning effort. Keep evidence seats' file grants narrow. Local seats have their own turn slots and keep running with the cloud allowance paused. To pause a local seat, use its seat controls. Use a new seat for a provider change. Saved conversations stay with their original provider.
 
 ### Standing authorizations and harness updates
 
