@@ -158,6 +158,7 @@ class LocalInference:
     url: str
     max_concurrent: int
     context_tokens: int
+    unix_socket: bool = False
 
 
 @dataclass(frozen=True)
@@ -466,7 +467,7 @@ def local_inference(definition, seats: dict[str, SeatSpec]) -> LocalInference | 
         if local:
             raise ValueError("Local seats require a [local_inference] endpoint")
         return None
-    options = table(configured, "local_inference", {"url", "max_concurrent", "context_tokens"})
+    options = table(configured, "local_inference", {"url", "max_concurrent", "context_tokens", "unix_socket"})
     url = string(options.get("url"), "local_inference.url")
     parsed = urlsplit(url)
     if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1"}
@@ -478,7 +479,8 @@ def local_inference(definition, seats: dict[str, SeatSpec]) -> LocalInference | 
     if any(seat.web_search for seat in local):
         raise ValueError("Disable Codex web search for local seats")
     return LocalInference(url, integer(options.get("max_concurrent", 4), "local_inference.max_concurrent", 1, 16),
-                          integer(options.get("context_tokens", 32768), "local_inference.context_tokens", 8192, 262144))
+                          integer(options.get("context_tokens", 32768), "local_inference.context_tokens", 8192, 262144),
+                          boolean(options.get("unix_socket", False), "local_inference.unix_socket"))
 
 
 def load(factory_path: Path, project_path: Path) -> Project:

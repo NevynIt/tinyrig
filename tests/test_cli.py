@@ -2,6 +2,7 @@ import asyncio
 import json
 import shutil
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,52 @@ def test_unix_service_is_private_exclusive_and_stops_cleanly(tmp_path, monkeypat
             if not service.done():
                 service.cancel()
                 await asyncio.gather(service, return_exceptions=True)
+
+    asyncio.run(verify())
+
+
+def test_factory_forwards_local_inference_to_private_socket(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "CodexRuntime", QuietRuntime)
+    project = config.load(FACTORY, PROJECT)
+    state = tmp_path / "s"
+    state.mkdir(mode=0o700)
+
+    async def verify():
+        async def upstream(reader, writer):
+            assert await reader.readexactly(4) == b"ping"
+            writer.write(b"pong")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        port_probe = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", 0)
+        port = port_probe.sockets[0].getsockname()[1]
+        port_probe.close()
+        await port_probe.wait_closed()
+        model_server = await asyncio.start_unix_server(upstream, state / server.LOCAL_INFERENCE_SOCKET)
+        inference = config.LocalInference(f"http://127.0.0.1:{port}/v1", 4, 32768, unix_socket=True)
+        async with model_server, asyncio.timeout(5):
+            service = asyncio.create_task(server.serve(replace(project, local_inference=inference), state))
+            try:
+                while not (state / server.SOCKET_NAME).is_socket():
+                    if service.done():
+                        await service
+                    await asyncio.sleep(.01)
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(b"ping")
+                await writer.drain()
+                assert await reader.readexactly(4) == b"pong"
+                assert not await reader.read()
+                writer.close()
+                await writer.wait_closed()
+                await asyncio.to_thread(cli.request, state, server.SHUTDOWN, {})
+                await service
+                with pytest.raises(OSError):
+                    await asyncio.open_connection("127.0.0.1", port)
+            finally:
+                if not service.done():
+                    service.cancel()
+                    await asyncio.gather(service, return_exceptions=True)
 
     asyncio.run(verify())
 

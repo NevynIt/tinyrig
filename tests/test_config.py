@@ -88,6 +88,9 @@ def test_local_inference_requires_an_explicit_loopback_provider(config_files):
     compiled = load(*config_files)
     assert compiled.seats["alpha"].local and not compiled.seats["beta"].local
     assert compiled.local_inference.context_tokens == 65536
+    assert not compiled.local_inference.unix_socket
+    project.write_text(pilot + block.format("http://127.0.0.1:39188/v1") + "unix_socket = true\n")
+    assert load(*config_files).local_inference.unix_socket
     project.write_text(pilot + block.format("https://example.com/v1"))
     with pytest.raises(ValueError, match="loopback"):
         load(*config_files)

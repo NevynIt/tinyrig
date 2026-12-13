@@ -13,6 +13,7 @@ import stat
 import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import config
 from .codex import CodexError, CodexRuntime
@@ -22,6 +23,7 @@ from .inbox import start_inbox
 
 LOG = logging.getLogger(__name__)
 SOCKET_NAME = "control.sock"
+LOCAL_INFERENCE_SOCKET = "local-inference.sock"
 SHUTDOWN = "server.shutdown"
 MAX_REQUEST = 128 * 1024
 MAX_RESPONSE = 16 * 1024 * 1024
@@ -146,6 +148,25 @@ async def serve(
         await _run(project, state, socket_path, password=password, port=port, executable=executable, inbox_host=inbox_host)
 
 
+async def forward_inference(reader, writer, socket_path):
+    async def stream(source, destination):
+        while data := await source.read(65536):
+            destination.write(data)
+            await destination.drain()
+        destination.write_eof()
+
+    upstream = None
+    try:
+        upstream_reader, upstream = await asyncio.open_unix_connection(socket_path)
+        await asyncio.gather(stream(reader, upstream), stream(upstream_reader, writer))
+    except OSError:
+        pass
+    finally:
+        writer.close()
+        if upstream is not None:
+            upstream.close()
+
+
 async def _run(project, state, socket_path, *, password, port, executable, inbox_host):
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -153,20 +174,30 @@ async def _run(project, state, socket_path, *, password, port, executable, inbox
     runtime = CodexRuntime(state / "codex", state / "environments", project.seats, engine.emit, engine.tool,
                           executable, local_inference=project.local_inference)
     clients = set()
-    control = inbox = pump = shutdown = None
+    control = inbox = pump = shutdown = inference_proxy = None
+
+    def track(coroutine):
+        task = asyncio.create_task(coroutine)
+        clients.add(task)
+        task.add_done_callback(clients.discard)
 
     def connected(reader, writer):
         if stopping.is_set():
             writer.close()
             return
-        task = asyncio.create_task(_control_request(reader, writer, engine.dispatch, stopping))
-        clients.add(task)
-        task.add_done_callback(clients.discard)
+        track(_control_request(reader, writer, engine.dispatch, stopping))
 
     signals = (signal.SIGINT, signal.SIGTERM)
     try:
         for signum in signals:
             loop.add_signal_handler(signum, stopping.set)
+        inference = project.local_inference
+        if inference and inference.unix_socket:
+            endpoint = urlsplit(inference.url)
+            inference_proxy = await asyncio.start_server(
+                lambda reader, writer: track(forward_inference(reader, writer, state / LOCAL_INFERENCE_SOCKET)),
+                endpoint.hostname, endpoint.port,
+            )
         await engine.open(runtime)
         if password:
             inbox = await start_inbox(project.name, port, password, engine.dispatch, host=inbox_host)
@@ -183,6 +214,8 @@ async def _run(project, state, socket_path, *, password, port, executable, inbox
         stopping.set()
         if control is not None:
             control.close()
+        if inference_proxy is not None:
+            inference_proxy.close()
         tasks = [*clients, *(task for task in (pump, shutdown) if task is not None)]
         for task in tasks:
             task.cancel()
@@ -193,6 +226,8 @@ async def _run(project, state, socket_path, *, password, port, executable, inbox
             if control is not None:
                 await control.wait_closed()
                 socket_path.unlink(missing_ok=True)
+            if inference_proxy is not None:
+                await inference_proxy.wait_closed()
             if inbox is not None:
                 await inbox.cleanup()
         finally:

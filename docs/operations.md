@@ -185,6 +185,8 @@ local = true
 
 Set the model ID on the template to match the server alias. The endpoint must be visible from the factory process. Register four llama.cpp slots and size its total context for all four. For Qwen4, start llama.cpp with `--reasoning on` so the model can honor the seat’s configured reasoning effort. Keep evidence seats' file grants narrow. Local seats have their own turn slots and keep running with the cloud allowance paused. To pause a local seat, use its seat controls. Use a new seat for a provider change. Saved conversations stay with their original provider.
 
+For a containerized factory, set `unix_socket = true` in `[local_inference]` and have the host model server listen on `local-inference.sock` in the project state directory. TinyRig forwards its loopback endpoint to the socket through the existing state mount. Use a private socket owned by the factory user. Start the model server before sending local work.
+
 ### Standing authorizations and harness updates
 
 Open **Standing authorizations** in the Inbox activity menu to view or edit decisions that apply across tasks. The file is capped at 2 KiB and lives in project state outside Git. Use `tinyrig standing show` or `tinyrig standing set "…"` from the host. The Strategist maintains the list in its own words and sends an Inbox note after each update. It checks the current file before bringing you a decision. A standing authorization applies within approved objectives.
