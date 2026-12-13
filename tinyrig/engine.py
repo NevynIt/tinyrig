@@ -749,9 +749,11 @@ class Engine:
         if method == "account/rateLimits/updated":
             limit = event.get("rateLimits") or {}
             if limit.get("limitId") in (None, "codex") and limit:
+                updated = governor.snapshot({"rateLimits": limit}, self.now())
+                if not updated["windows"]:
+                    return
                 previous = self.store.setting("allowance", {})
                 with self.db:
-                    updated = governor.snapshot({"rateLimits": limit}, self.now())
                     # The notification omits these account-level facts from the polled response.
                     updated.update({key: previous.get(key) for key in ("ordinary_usage_allowed", "reset_credits")})
                     self.save_allowance(updated)

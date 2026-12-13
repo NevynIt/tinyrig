@@ -118,6 +118,26 @@ def test_linear_governor_handles_catch_up_short_windows_reset_and_unknown():
     assert status({}, override=True)["reason"] == "reset target requires fresh telemetry"
 
 
+def test_empty_rate_limit_notification_preserves_cloud_headroom(tmp_path):
+    async def verify():
+        clock = Clock()
+        engine = Engine(project(), tmp_path / "project.db", clock)
+        await engine.open(Runtime(engine))
+        try:
+            observation = engine.store.setting("allowance")
+            clock.now += 1
+            engine.emit("account/rateLimits/updated", {"rateLimits": {
+                "limitId": "codex", "primary": None, "secondary": None,
+            }})
+            await engine.step()
+            assert engine.store.setting("allowance") == observation
+            assert engine.budget()["discretionary"]
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
 def test_pacing_keeps_turns_queued_until_the_visible_plan_exceeds_usage(tmp_path):
     async def verify():
         clock = Clock()
