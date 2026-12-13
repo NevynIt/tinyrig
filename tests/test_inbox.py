@@ -408,8 +408,12 @@ def test_inbox_changes_model_for_next_turn_and_can_restore_defaults(tmp_path):
             async with TestClient(TestServer(create_inbox(project.name, PASSWORD, engine.dispatch))) as client:
                 path = "/seat-models?seat=strategist"
                 assert (await client.get(path)).status == 401
-                page = await client.get(path, headers=AUTH)
-                assert "Test &amp; model · medium" in await page.text()
+                page = await client.get("/seat-models", headers=AUTH)
+                body = await page.text()
+                assert "Test &amp; model · medium" in body
+                for seat in project.seats:
+                    assert f'id="seat-{seat}"' in body
+                assert "<th>Model</th><th>Reasoning</th>" in body
                 assert (await client.post(path, data={"choice": "test-model|medium"}, headers=AUTH)).status == 403
                 headers = AUTH | {"Origin": str(client.make_url("/").origin())}
                 assert (await client.post(path, data={"choice": "test-model|invalid"}, headers=headers)).status == 400

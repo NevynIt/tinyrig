@@ -1169,13 +1169,14 @@ class Engine:
     async def seat_models(self, op, args):
         name = args.get("seat", self.project.inbox_seat)
         self.seat(name)
-        try:
-            if not self.connected:
-                raise ValueError("Codex is disconnected")
-            async with asyncio.timeout(sessions.CHECK_TIMEOUT_SECONDS):
-                catalogue = await self.runtime.models()
-        except (CodexError, TimeoutError) as exc:
-            raise ValueError("Could not load the Codex model list. Try again shortly.") from exc
+        catalogue = {}
+        if self.connected:
+            try:
+                async with asyncio.timeout(sessions.CHECK_TIMEOUT_SECONDS):
+                    catalogue = await self.runtime.models()
+            except (CodexError, TimeoutError) as exc:
+                if op == "seat.models.set":
+                    raise ValueError("Could not load the Codex model list. Try again shortly.") from exc
 
         if op == "seat.models.set":
             model, effort = args.get("model"), args.get("effort")
@@ -1193,9 +1194,10 @@ class Engine:
             with self.db:
                 self.store.save_setting(f"seat.model:{name}", settings)
 
-        seat = self.effective_seat(name)
-        return {"seat": name, "seats": list(self.project.seats), "model": seat.model,
-                "effort": seat.effort, "catalogue": catalogue}
+        seats = [self.effective_seat(seat) for seat in self.project.seats]
+        return {"seat": name, "catalogue": catalogue, "seats": [
+            {"name": seat.name, "model": seat.model, "effort": seat.effort} for seat in seats
+        ]}
 
     async def handle(self, op, args, actor):
         name = args.get("seat")

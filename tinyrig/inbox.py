@@ -467,38 +467,45 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
                                      '<p><a href="seat-models">Back to model settings</a></p>')
             response.set_status(400)
             return response
-        selected = settings["seat"]
-        seats = "".join(
-            f'<option{" selected" if name == selected else ""}>{escape(name)}</option>'
-            for name in settings["seats"]
-        )
-        groups = []
-        current = (settings["model"], settings["effort"])
-        for model, entry in settings["catalogue"].items():
-            options = []
-            for effort in entry["efforts"]:
-                chosen = " selected" if (model, effort) == current else ""
-                options.append(f'<option value="{escape(model + "|" + effort)}"{chosen}>'
-                               f'{escape(entry["label"])} · {escape(effort)}</option>')
-            groups.append(f'<optgroup label="{escape(entry["label"])}">{"".join(options)}</optgroup>')
+        catalogue = settings["catalogue"]
+        rows = []
+        for current in settings["seats"]:
+            name = escape(current["name"])
+            model = escape(current["model"] or "Codex default")
+            effort = escape(current["effort"])
+            edit = ""
+            if catalogue:
+                groups = []
+                for key, entry in catalogue.items():
+                    options = []
+                    for level in entry["efforts"]:
+                        chosen = " selected" if (key, level) == (current["model"], current["effort"]) else ""
+                        options.append(f'<option value="{escape(key + "|" + level)}"{chosen}>'
+                                       f'{escape(entry["label"])} · {escape(level)}</option>')
+                    groups.append(f'<optgroup label="{escape(entry["label"])}">{"".join(options)}</optgroup>')
+                edit = f"""
+                  <details>
+                    <summary aria-label="Edit model settings for {name}">Edit</summary>
+                    <form method="post" action="seat-models?seat={name}#seat-{name}">
+                      <label for="model-{name}">Model and reasoning level</label>
+                      <select id="model-{name}" name="choice" required>
+                        <option value="">Choose a model and level</option>{"".join(groups)}
+                      </select>
+                      <button class="send" type="submit">Save</button>
+                      <button type="submit" name="reset" value="1" formnovalidate>Use factory settings</button>
+                    </form>
+                  </details>"""
+            receipt = saved if current["name"] == settings["seat"] else ""
+            rows.append(f'<tr id="seat-{name}"><th scope="row">{name}</th><td>{model}</td>'
+                        f'<td>{effort}</td><td>{edit}{receipt}</td></tr>')
+        status = '<p>The Codex model list is temporarily unavailable.</p>' if not catalogue else ""
         return _session_page("Models and reasoning", f"""
-          <form method="get" action="seat-models">
-            <label for="model-seat">Seat</label>
-            <select id="model-seat" name="seat">{seats}</select>
-            <button type="submit">Show seat</button>
-          </form>
-          <p>Next turn for <strong>{escape(selected)}</strong> uses
-             {escape(current[0] or "the Codex default model")} · {escape(current[1])}.</p>
-          {saved}
-          <form method="post" action="seat-models?seat={escape(selected)}">
-            <label for="model-choice">Model and reasoning level</label>
-            <select id="model-choice" name="choice" required>
-              <option value="">Choose a model and level</option>{"".join(groups)}
-            </select>
-            <button class="send" type="submit">Save</button>
-            <button type="submit" name="reset" value="1" formnovalidate>Use factory settings</button>
-          </form>
-          <p>Changes apply at the next turn. The seat keeps its conversation.</p>
+          {status}
+          <p>These settings apply when each seat starts its next turn.</p>
+          <div class="markdown"><table>
+            <thead><tr><th>Seat</th><th>Model</th><th>Reasoning</th><th>Settings</th></tr></thead>
+            <tbody>{"".join(rows)}</tbody>
+          </table></div>
         """)
 
     async def session(request: web.Request) -> web.Response:
