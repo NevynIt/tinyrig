@@ -383,6 +383,21 @@ class CodexRuntime:
                 return "idle"
         return status
 
+    async def models(self) -> dict:
+        catalogue = {}
+        cursor = None
+        while True:
+            result = await self._call("model/list", {"limit": 100, "cursor": cursor})
+            for entry in result["data"]:
+                catalogue[entry["model"]] = {
+                    "label": entry["displayName"],
+                    "efforts": [option["reasoningEffort"] for option in entry["supportedReasoningEfforts"]],
+                    "default": entry["isDefault"],
+                }
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return catalogue
+
     async def turn(self, seat: SeatSpec, thread: str, text: str, *, writable: bool = True) -> str:
         if self._seat_by_thread.get(thread) != seat.name:
             raise CodexError("Cannot start a turn for an unbound TinyRig seat")
@@ -393,6 +408,8 @@ class CodexRuntime:
         }
         if not seat.shell:
             params["environments"] = []
+        if seat.model:
+            params["model"] = seat.model
         if seat.effort:
             params["effort"] = seat.effort
         return (await self._call("turn/start", params))["turn"]["id"]

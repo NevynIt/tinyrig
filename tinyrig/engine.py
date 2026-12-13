@@ -533,7 +533,7 @@ class Engine:
             self.db.execute("UPDATE seats SET state='working', active_turn=?, error=NULL WHERE name=?",
                             (TURN_PENDING, name))
             self.db.execute("UPDATE messages SET state='dispatching', thread=? WHERE id=?", (thread, message_id))
-        seat = self.project.seats[name]
+        seat = self.effective_seat(name)
         header = f"TinyRig message {message_id} from {message['sender']} ({message['kind']})."
         if message["sender"] == MAINTENANCE:
             header += "\nHarness maintenance update. Only the controlling human can approve project scope."
@@ -631,7 +631,7 @@ class Engine:
         return {"stored": True, "generation": data["generation"]}
 
     async def start_successor(self, name, rotation) -> bool:
-        seat = self.project.seats[name]
+        seat = self.effective_seat(name)
         generation = self.seat(name)["generation"] + 1
         try:
             candidate = await sessions.start(self.runtime, seat, generation)
@@ -1161,6 +1161,42 @@ class Engine:
             for row in rows
         ]
 
+    def effective_seat(self, name):
+        seat = self.project.seats[name]
+        settings = self.store.setting(f"seat.model:{name}")
+        return replace(seat, **settings) if settings else seat
+
+    async def seat_models(self, op, args):
+        name = args.get("seat", self.project.inbox_seat)
+        self.seat(name)
+        try:
+            if not self.connected:
+                raise ValueError("Codex is disconnected")
+            async with asyncio.timeout(sessions.CHECK_TIMEOUT_SECONDS):
+                catalogue = await self.runtime.models()
+        except (CodexError, TimeoutError) as exc:
+            raise ValueError("Could not load the Codex model list. Try again shortly.") from exc
+
+        if op == "seat.models.set":
+            model, effort = args.get("model"), args.get("effort")
+            configured = self.project.seats[name]
+            if model == "" and effort == "":
+                # Explicitly restore the provider default after a turn-level override.
+                default = next((key for key, entry in catalogue.items() if entry["default"]), None)
+                if configured.model is None and default is None:
+                    raise ValueError("Codex did not report a default model")
+                settings = None if configured.model else {"model": default, "effort": configured.effort}
+            elif isinstance(model, str) and model in catalogue and effort in catalogue[model]["efforts"]:
+                settings = {"model": model, "effort": effort}
+            else:
+                raise ValueError("Choose a model and reasoning level that Codex currently offers")
+            with self.db:
+                self.store.save_setting(f"seat.model:{name}", settings)
+
+        seat = self.effective_seat(name)
+        return {"seat": name, "seats": list(self.project.seats), "model": seat.model,
+                "effort": seat.effort, "catalogue": catalogue}
+
     async def handle(self, op, args, actor):
         name = args.get("seat")
         if self.extensions is not None and op in self.extensions.controls:
@@ -1170,6 +1206,10 @@ class Engine:
                 args = {"body": self.message_body(args.get("body"))}
             return self.tasks.handle(op, args, actor)
         match op:
+            case "seat.models" | "seat.models.set":
+                if actor != ADMIN:
+                    raise ValueError("Only the operator can configure seat models")
+                return await self.seat_models(op, args)
             case "status":
                 return {"project": self.project.name, "connected": self.connected,
                         "seats": [self.seat_status(seat) for seat in self.project.seats],

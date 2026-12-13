@@ -206,6 +206,7 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
           <a data-snapshot="objective-summary" href="objectives">Objectives</a>
           <a href="standing">Standing authorizations</a>
           <a href="session">Codex sessions</a>
+          <a href="seat-models">Models and reasoning</a>
         </div>
       </details>
       <details id="budget">
@@ -445,6 +446,61 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
             return _render_queue(page, error=str(exc))
         raise web.HTTPSeeOther(location=f"queue?forced={message_id}")
 
+    async def seat_models(request: web.Request) -> web.Response:
+        seat = request.query.get("seat")
+        args = {} if seat is None else {"seat": seat}
+        saved = ""
+        try:
+            if request.method == "POST":
+                if not _same_origin(request):
+                    raise web.HTTPForbidden(text="Change seat models from the Inbox.")
+                form = await request.post()
+                model, separator, effort = ("|" if "reset" in form else str(form.get("choice", ""))).partition("|")
+                if not separator:
+                    raise ValueError("Choose a model and reasoning level.")
+                settings = await dispatch("seat.models.set", args | {"model": model, "effort": effort}, "human")
+                saved = '<p role="status">Saved for the next turn.</p>'
+            else:
+                settings = await dispatch("seat.models", args, "human")
+        except ValueError as exc:
+            response = _session_page("Models and reasoning", f'<p role="alert">{escape(str(exc))}</p>'
+                                     '<p><a href="seat-models">Back to model settings</a></p>')
+            response.set_status(400)
+            return response
+        selected = settings["seat"]
+        seats = "".join(
+            f'<option{" selected" if name == selected else ""}>{escape(name)}</option>'
+            for name in settings["seats"]
+        )
+        groups = []
+        current = (settings["model"], settings["effort"])
+        for model, entry in settings["catalogue"].items():
+            options = []
+            for effort in entry["efforts"]:
+                chosen = " selected" if (model, effort) == current else ""
+                options.append(f'<option value="{escape(model + "|" + effort)}"{chosen}>'
+                               f'{escape(entry["label"])} · {escape(effort)}</option>')
+            groups.append(f'<optgroup label="{escape(entry["label"])}">{"".join(options)}</optgroup>')
+        return _session_page("Models and reasoning", f"""
+          <form method="get" action="seat-models">
+            <label for="model-seat">Seat</label>
+            <select id="model-seat" name="seat">{seats}</select>
+            <button type="submit">Show seat</button>
+          </form>
+          <p>Next turn for <strong>{escape(selected)}</strong> uses
+             {escape(current[0] or "the Codex default model")} · {escape(current[1])}.</p>
+          {saved}
+          <form method="post" action="seat-models?seat={escape(selected)}">
+            <label for="model-choice">Model and reasoning level</label>
+            <select id="model-choice" name="choice" required>
+              <option value="">Choose a model and level</option>{"".join(groups)}
+            </select>
+            <button class="send" type="submit">Save</button>
+            <button type="submit" name="reset" value="1" formnovalidate>Use factory settings</button>
+          </form>
+          <p>Changes apply at the next turn. The seat keeps its conversation.</p>
+        """)
+
     async def session(request: web.Request) -> web.Response:
         seat = request.query.get("seat")
         if seat is None:
@@ -574,6 +630,8 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     app.router.add_get("/objectives", objectives)
     app.router.add_get("/queue", queue)
     app.router.add_post("/queue", force_queue)
+    app.router.add_get("/seat-models", seat_models)
+    app.router.add_post("/seat-models", seat_models)
     app.router.add_get("/session", session)
     app.router.add_get("/standing", standing)
     app.router.add_post("/standing", save_standing)

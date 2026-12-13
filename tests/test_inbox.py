@@ -381,3 +381,54 @@ def test_operator_can_read_queued_message_and_force_only_from_the_inbox():
             assert "Failed · Provider account limit" in await response.text()
 
     asyncio.run(verify())
+
+
+def test_inbox_changes_model_for_next_turn_and_can_restore_defaults(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "example"
+    shutil.copytree(root / "examples/two-modules", repo)
+    project = config.load(root / "factory.toml", repo / "project.toml")
+
+    class ModelRuntime(FakeCodex):
+        async def models(self):
+            return {"test-model": {"label": "Test & model", "efforts": ["low", "medium"], "default": True}}
+
+        async def turn(self, seat, thread, text, *, writable):
+            self.selection = (seat.model, seat.effort)
+            return await super().turn(seat, thread, text, writable=writable)
+
+    async def verify():
+        engine = Engine(project, tmp_path / "project.db", now=lambda: 1000)
+        runtime = ModelRuntime(engine)
+        await engine.open(runtime)
+        try:
+            await engine.dispatch("inbox.send", {"body": "Original settings."})
+            await engine.step()
+            previous = runtime.active["strategist"]
+            async with TestClient(TestServer(create_inbox(project.name, PASSWORD, engine.dispatch))) as client:
+                path = "/seat-models?seat=strategist"
+                assert (await client.get(path)).status == 401
+                page = await client.get(path, headers=AUTH)
+                assert "Test &amp; model · medium" in await page.text()
+                assert (await client.post(path, data={"choice": "test-model|medium"}, headers=AUTH)).status == 403
+                headers = AUTH | {"Origin": str(client.make_url("/").origin())}
+                assert (await client.post(path, data={"choice": "test-model|invalid"}, headers=headers)).status == 400
+                page = await client.post(path, data={"choice": "test-model|medium"}, headers=headers)
+                assert page.status == 200 and "Saved for the next turn" in await page.text()
+                assert runtime.active["strategist"] is previous
+                await engine.dispatch("inbox.send", {"body": "Next settings."})
+                await runtime.complete("strategist")
+                assert runtime.selection == ("test-model", "medium")
+                assert runtime.active["strategist"].thread == previous.thread
+                saved = Engine(project, tmp_path / "project.db")
+                try:
+                    assert saved.effective_seat("strategist").model == "test-model"
+                finally:
+                    await saved.close()
+                page = await client.post(path, data={"choice": "test-model|medium", "reset": "1"}, headers=headers)
+                assert page.status == 200
+                assert engine.effective_seat("strategist").effort == project.seats["strategist"].effort
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())

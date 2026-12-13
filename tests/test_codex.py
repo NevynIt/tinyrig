@@ -117,8 +117,12 @@ def test_warm_resume_requires_the_same_seat_and_a_terminal_receipt(tmp_path):
         assert await runtime.resume(builder, "builder-thread") == "systemError"
         receipt["status"] = "failed"
         assert await runtime.resume(builder, "builder-thread") == "idle"
+        builder.model = "selected-model"
+        builder.effort = "medium"
         assert await runtime.turn(builder, "builder-thread", "Read only.", writable=False) == "read-only-turn"
         assert calls[-1][1]["permissions"] == "tinyrig-read-builder"
+        assert calls[-1][1]["model"] == "selected-model"
+        assert calls[-1][1]["effort"] == "medium"
         response["activePermissionProfile"]["id"] = "tinyrig-write-other"
         with pytest.raises(codex.CodexError, match="did not apply"):
             await runtime.resume(builder, "builder-thread")
