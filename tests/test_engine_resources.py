@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tinyrig import governor
-from tinyrig.config import BudgetPolicy, load
+from tinyrig.config import BudgetPolicy, LocalInference, load
 from tinyrig.engine import Engine
 from tinyrig.store import BUDGET_BUCKET_SECONDS, Store
 from tinyrig.deployment import Deployment
@@ -630,6 +630,82 @@ def test_rotation_preserves_queued_messages_and_switches_only_on_success(tmp_pat
             assert (await engine.dispatch("task.show", {"id": task}))["status"] == "started"
             with pytest.raises(ValueError, match="unavailable"):
                 await engine.tool(thread, "tinyrig_message_send", {"recipient": "strategist", "body": "old"}, handover[2])
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_model_provider_changes_use_a_handoff_and_the_correct_slots(tmp_path):
+    class MixedRuntime(Runtime):
+        async def models(self):
+            return {"cloud-model": {"label": "Cloud model", "efforts": ["low"], "default": True}}
+
+        async def turn(self, seat, thread, text, *, writable=True):
+            self.selection = (seat.local, seat.model, seat.effort)
+            return await super().turn(seat, thread, text, writable=writable)
+
+    async def verify():
+        base = project()
+        local_seat = replace(base.seats["integrator"], local=True, model="qwen4-local", effort="low")
+        spec = replace(base, seats=base.seats | {"integrator": local_seat}, local_inference=LocalInference(
+            "http://127.0.0.1:39188/v1", 4, 131072, models=(("qwen4-local", ("low", "high")),),
+        ))
+        engine = Engine(spec, tmp_path / "providers.db", Clock())
+        with engine.db:
+            engine.store.save_setting("seat.model:integrator", {"model": "old-cloud-model", "effort": "high"})
+        assert engine.effective_seat("integrator").model == "qwen4-local"
+        runtime = MixedRuntime(engine)
+        await engine.open(runtime)
+        name = {"seat": "formatter"}
+        local = name | {"provider": "local", "model": "qwen4-local", "effort": "high"}
+        cloud = name | {"provider": "cloud", "model": "cloud-model", "effort": "low"}
+        try:
+            _, old, active, *_ = await wake(engine, runtime, "formatter")
+            await engine.dispatch("seat.models.set", local)
+            status = await engine.dispatch("seat.status", name)
+            assert status["provider"] == "cloud" and status["pending_model"]["model"] == "qwen4-local"
+            await engine.step()
+            assert len(runtime.turns) == 1
+            await runtime.complete(old, active)
+            await engine.step()
+            handover = runtime.turns[-1]
+            assert handover[1] == old and runtime.selection[0] is False
+            await engine.tool(old, "tinyrig_context_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), handover[2])
+            await engine.dispatch("budget.pause", {})
+            await runtime.complete(old, handover[2])
+            await engine.step()
+            new = runtime.turns[-1]
+            assert new[1] != old and runtime.selection == (True, "qwen4-local", "high")
+            assert engine.occupied_turn_slots(True) == 1 and engine.occupied_turn_slots(False) == 0
+            await runtime.complete(new[1], new[2])
+            await engine.step()
+            _, thread, turn, *_ = await wake(engine, runtime, "formatter")
+            listing = await engine.tool(thread, "tinyrig_seat_list", {}, turn)
+            seat = next(row for row in listing if row["name"] == "formatter")
+            assert (seat["provider"], seat["model"], seat["effort"]) == ("local", "qwen4-local", "high")
+            assert old in runtime.archives
+            await engine.dispatch("seat.models.set", cloud)
+            queued = await engine.dispatch("message.send", {"recipient": "formatter", "body": "After handoff."})
+            await runtime.complete(thread, turn)
+            await engine.step()
+            handover = runtime.turns[-1]
+            assert runtime.selection[0] is True and handover[1] == thread
+            await engine.tool(thread, "tinyrig_context_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), handover[2])
+            await runtime.complete(thread, handover[2])
+            await engine.step()
+            assert (await engine.dispatch("seat.status", name))["rotation"] == "starting-successor"
+            assert engine.store.message(queued["id"])["state"] == "queued"
+            await engine.dispatch("budget.resume", {})
+            await engine.step()
+            successor = runtime.turns[-1]
+            assert runtime.selection == (False, "cloud-model", "low")
+            assert engine.occupied_turn_slots(False) == 1 and engine.occupied_turn_slots(True) == 0
+            await runtime.complete(successor[1], successor[2])
+            await engine.step()
+            assert engine.store.message(queued["id"])["thread"] == successor[1]
+            status = await engine.dispatch("seat.status", name)
+            assert status["provider"] == "cloud" and status["rotation"] is None
         finally:
             await engine.close()
 

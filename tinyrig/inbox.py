@@ -466,11 +466,21 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
                 if not _same_origin(request):
                     raise web.HTTPForbidden(text="Change seat models from the Inbox.")
                 form = await request.post()
-                model, separator, effort = ("|" if "reset" in form else str(form.get("choice", ""))).partition("|")
-                if not separator:
-                    raise ValueError("Choose a model and reasoning level.")
-                settings = await dispatch("seat.models.set", args | {"model": model, "effort": effort}, "human")
-                saved = '<p role="status">Saved for the next turn.</p>'
+                if "reset" in form:
+                    provider, model, effort = "cloud", "", ""
+                else:
+                    choice = str(form.get("choice", "")).split("|")
+                    if len(choice) == 2:
+                        choice.insert(0, "cloud")
+                    if len(choice) != 3:
+                        raise ValueError("Choose a model and reasoning level.")
+                    provider, model, effort = choice
+                settings = await dispatch("seat.models.set", args | {
+                    "provider": provider, "model": model, "effort": effort,
+                }, "human")
+                current = next(row for row in settings["seats"] if row["name"] == settings["seat"])
+                if not current.get("pending_model"):
+                    saved = '<p role="status">Saved for the next turn.</p>'
             else:
                 settings = await dispatch("seat.models", args, "human")
         except ValueError as exc:
@@ -479,23 +489,29 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
             response.set_status(400)
             return response
         catalogue = settings["catalogue"]
+        local_catalogue = settings.get("local_catalogue", {})
+        models = [(provider, key, entry) for provider, options in (("cloud", catalogue), ("local", local_catalogue))
+                  for key, entry in options.items()]
         rows = []
         for current in settings["seats"]:
             name = escape(current["name"])
             model = escape(current["model"] or "Codex default")
             effort = escape(current["effort"])
             edit = ""
-            if current.get("provider") == "local":
-                edit = "Local model"
-            elif catalogue:
+            provider = escape(current.get("provider", "cloud"))
+            selected = current.get("pending_model") or current
+            if models:
                 groups = []
-                for key, entry in catalogue.items():
+                for source, key, entry in models:
                     options = []
                     for level in entry["efforts"]:
-                        chosen = " selected" if (key, level) == (current["model"], current["effort"]) else ""
-                        options.append(f'<option value="{escape(key + "|" + level)}"{chosen}>'
+                        chosen = " selected" if (source, key, level) == (
+                            selected.get("provider"), selected["model"], selected["effort"],
+                        ) else ""
+                        options.append(f'<option value="{escape(source + "|" + key + "|" + level)}"{chosen}>'
                                        f'{escape(entry["label"])} · {escape(level)}</option>')
-                    groups.append(f'<optgroup label="{escape(entry["label"])}">{"".join(options)}</optgroup>')
+                    title = escape(f"{source.title()} · {entry['label']}")
+                    groups.append(f'<optgroup label="{title}">{"".join(options)}</optgroup>')
                 edit = f"""
                   <details>
                     <summary aria-label="Edit model settings for {name}">Edit</summary>
@@ -509,12 +525,17 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
                     </form>
                   </details>"""
             receipt = saved if current["name"] == settings["seat"] else ""
-            rows.append(f'<tr id="seat-{name}"><th scope="row">{name}</th><td>{model}</td>'
+            if pending := current.get("pending_model"):
+                target = escape(f"{pending['provider']} · {pending['model'] or 'Codex default'} · {pending['effort']}")
+                state = (f"Handoff failed: {escape(current['rotation_error'] or 'Retry the selection.')}"
+                         if current["rotation"] == "failed" else "Provider handoff pending")
+                receipt = f'<p role="status">{state} · {target}</p>'
+            rows.append(f'<tr id="seat-{name}"><th scope="row">{name}</th><td>{model} <small>({provider})</small></td>'
                         f'<td>{effort}</td><td>{edit}{receipt}</td></tr>')
-        status = '<p>The Codex model list is temporarily unavailable.</p>' if not catalogue else ""
+        status = '<p>The cloud model list is temporarily unavailable.</p>' if not catalogue else ""
         return _session_page("Models and reasoning", f"""
           {status}
-          <p>These settings apply when each seat starts its next turn.</p>
+          <p>Model and reasoning changes apply on the next turn. Switching providers starts a fresh session through a handoff.</p>
           <div class="markdown"><table>
             <thead><tr><th>Seat</th><th>Model</th><th>Reasoning</th><th>Settings</th></tr></thead>
             <tbody>{"".join(rows)}</tbody>

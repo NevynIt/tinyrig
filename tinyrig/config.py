@@ -159,6 +159,7 @@ class LocalInference:
     max_concurrent: int
     context_tokens: int
     unix_socket: bool = False
+    models: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -467,7 +468,7 @@ def local_inference(definition, seats: dict[str, SeatSpec]) -> LocalInference | 
         if local:
             raise ValueError("Local seats require a [local_inference] endpoint")
         return None
-    options = table(configured, "local_inference", {"url", "max_concurrent", "context_tokens", "unix_socket"})
+    options = table(configured, "local_inference", {"url", "max_concurrent", "context_tokens", "unix_socket", "models"})
     url = string(options.get("url"), "local_inference.url")
     parsed = urlsplit(url)
     if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1"}
@@ -478,9 +479,18 @@ def local_inference(definition, seats: dict[str, SeatSpec]) -> LocalInference | 
         raise ValueError("Local seats require an explicit model")
     if any(seat.web_search for seat in local):
         raise ValueError("Disable Codex web search for local seats")
+    models = {}
+    for key, levels in table(options.get("models", {}), "local_inference.models").items():
+        efforts = tuple(strings(levels, f"local model {key} reasoning levels"))
+        if not key.strip() or not efforts or len(set(efforts)) != len(efforts) or not set(efforts) <= set(EFFORTS):
+            raise ValueError(f"Invalid model or reasoning levels in local_inference.models for {key!r}")
+        models[key] = efforts
+    if any(seat.model in models and seat.effort not in models[seat.model] for seat in local):
+        raise ValueError("A local seat's reasoning level is outside its model's configured levels")
     return LocalInference(url, integer(options.get("max_concurrent", 4), "local_inference.max_concurrent", 1, 16),
                           integer(options.get("context_tokens", 32768), "local_inference.context_tokens", 8192, 262144),
-                          boolean(options.get("unix_socket", False), "local_inference.unix_socket"))
+                          boolean(options.get("unix_socket", False), "local_inference.unix_socket"),
+                          tuple(models.items()))
 
 
 def load(factory_path: Path, project_path: Path) -> Project:

@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS rotations (
     handover TEXT,
     successor TEXT UNIQUE,
     turn TEXT,
-    error TEXT
+    error TEXT,
+    target_model TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -86,6 +87,9 @@ class Store:
                 self.db.execute("ALTER TABLE messages ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 0")
             if "forced_at" not in columns:
                 self.db.execute("ALTER TABLE messages ADD COLUMN forced_at REAL")
+            rotation_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(rotations)")}
+            if "target_model" not in rotation_columns:
+                self.db.execute("ALTER TABLE rotations ADD COLUMN target_model TEXT")
             budget_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(budget_activity)")}
             if "duration_minutes" not in budget_columns:
                 self.db.execute("ALTER TABLE budget_activity ADD COLUMN duration_minutes REAL")

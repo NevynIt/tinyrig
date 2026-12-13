@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import files, governor, operations, sessions, standing
 from .codex import CodexError
-from .config import MAINTENANCE, Project, boolean, integer, number
+from .config import EFFORTS, MAINTENANCE, Project, boolean, integer, number
 from .store import Store
 from .tasks import TaskBoard
 
@@ -249,10 +249,12 @@ class Engine:
 
     def seat_status(self, name):
         row = dict(self.seat(name))
-        row["provider"] = "local" if self.project.seats[name].local else "cloud"
+        row.update(self.model_summary(self.effective_seat(name)))
         row["stopped"] = bool(row["stopped"])
         rotation = self.store.rotation(name)
         row["rotation"] = rotation["phase"] if rotation else None
+        if rotation and rotation["target_model"] is not None:
+            row["pending_model"] = self.model_summary(self.successor_seat(name, rotation))
         if rotation and rotation["error"]:
             row["rotation_error"] = rotation["error"]
         row["thread_binding"] = ("bound" if self.sessions.ready(row["thread"]) else
@@ -277,13 +279,15 @@ class Engine:
 
     def check_active_threads(self):
         for row in self.db.execute("""
-            SELECT name, thread, active_turn FROM seats WHERE thread IS NOT NULL
+            SELECT name, thread, active_turn, 0 AS successor FROM seats WHERE thread IS NOT NULL
               AND active_turn IS NOT NULL AND active_turn<>?
             UNION ALL
-            SELECT seat, successor, turn FROM rotations WHERE phase='successor' AND turn IS NOT NULL
+            SELECT seat, successor, turn, 1 FROM rotations WHERE phase='successor' AND turn IS NOT NULL
         """, (TURN_PENDING,)):
-            if row["name"] in self.project.seats:
-                self.sessions.schedule(self.runtime, self.project.seats[row["name"]], row["thread"], row["active_turn"])
+            name = row["name"]
+            if name in self.project.seats:
+                seat = self.successor_seat(name, self.store.rotation(name)) if row["successor"] else self.effective_seat(name)
+                self.sessions.schedule(self.runtime, seat, row["thread"], row["active_turn"])
 
     async def apply_session_check(self, result):
         row = self.db.execute("SELECT * FROM seats WHERE thread=?", (result.thread,)).fetchone()
@@ -344,7 +348,7 @@ class Engine:
             return False
         if row["active_turn"] or self.sessions.ready(row["thread"]):
             return True
-        result = await self.sessions.check(self.runtime, self.project.seats[name], row["thread"])
+        result = await self.sessions.check(self.runtime, self.effective_seat(name), row["thread"])
         await self.apply_session_check(result)
         return result.status == "ready"
 
@@ -363,7 +367,7 @@ class Engine:
         if not self.connected:
             self.set_state(name, "offline", "Codex App Server is disconnected")
             return False
-        seat = self.project.seats[name]
+        seat = self.effective_seat(name)
         generation = row["generation"] + 1
         if not self.sessions.may_start(name):
             return False
@@ -396,7 +400,7 @@ class Engine:
             return await self.start(row["name"])
         if self.sessions.ready(row["thread"]):
             return True
-        if self.sessions.schedule(self.runtime, self.project.seats[row["name"]], row["thread"]):
+        if self.sessions.schedule(self.runtime, self.effective_seat(row["name"]), row["thread"]):
             if row["state"] != "recovering":
                 self.set_state(row["name"], "recovering", CHECKING_THREAD)
         return False
@@ -421,17 +425,24 @@ class Engine:
 
     def occupied_turn_slots(self, local=None) -> int:
         rows = self.db.execute("""
-            SELECT name FROM seats WHERE active_turn IS NOT NULL
+            SELECT name, 0 AS successor FROM seats WHERE active_turn IS NOT NULL
             UNION ALL
-            SELECT seat FROM rotations WHERE phase='successor'
+            SELECT seat, 1 FROM rotations WHERE phase='successor'
         """)
         if local is None:
             return sum(1 for _ in rows)
-        seats = self.project.seats
-        return sum((name in seats and seats[name].local) == local for (name,) in rows)
+        return sum(
+            (self.successor_seat(name, self.store.rotation(name)) if successor else self.effective_seat(name)).local == local
+            for name, successor in rows if name in self.project.seats
+        )
 
-    def seat_budget(self, name, cloud_budget):
-        if not self.project.seats[name].local:
+    def admission_seat(self, name, rotation):
+        if rotation and rotation["phase"] in {"starting-successor", "successor"}:
+            return self.successor_seat(name, rotation)
+        return self.effective_seat(name)
+
+    def seat_budget(self, seat, cloud_budget):
+        if not seat.local:
             return cloud_budget
         slots = self.project.local_inference.max_concurrent
         return {"discretionary": True, "max_concurrent": slots, "configured_max_concurrent": slots}
@@ -501,7 +512,8 @@ class Engine:
         warm = self.warm_seats() if warm is None else warm
         def order(row):
             name = row["recipient"]
-            allowed = self.seat_budget(name, budget)["discretionary"] if name in self.project.seats else False
+            allowed = (name in self.project.seats and
+                       self.seat_budget(self.admission_seat(name, self.store.rotation(name)), budget)["discretionary"])
             return self.delivery_order(name, row, allowed, warm)
 
         return sorted(self.store.queue_order(seat), key=order)
@@ -521,14 +533,18 @@ class Engine:
         heads = {}
         for message in self.ordered_queue(budget=cloud_budget, warm=warm):
             heads.setdefault(message["recipient"], message)
-        for name in sorted(self.project.seats,
-                           key=lambda seat: self.delivery_order(seat, heads.get(seat), self.seat_budget(seat, cloud_budget)["discretionary"], warm)):
-            local = self.project.seats[name].local
-            budget = self.seat_budget(name, cloud_budget)
+        rotations = {name: self.store.rotation(name) for name in self.project.seats}
+        seats = {name: self.admission_seat(name, rotation) for name, rotation in rotations.items()}
+        budgets = {name: self.seat_budget(seat, cloud_budget) for name, seat in seats.items()}
+        for name in sorted(seats, key=lambda key: self.delivery_order(
+            key, heads.get(key), budgets[key]["discretionary"], warm,
+        )):
             row = self.store.seat(name)
             if row["stopped"] or row["active_turn"]:
                 continue
-            rotation = self.store.rotation(name)
+            rotation = rotations[name]
+            local = seats[name].local
+            budget = budgets[name]
             phase = rotation["phase"] if rotation else None
             force = bool(name in heads and heads[name]["forced"] and phase != "starting-successor")
             waiting_rotation = phase == "starting-successor" or (phase == "pending" and not force)
@@ -628,19 +644,21 @@ class Engine:
         self.standing_seen[thread] = authorizations
         return True
 
-    def request_rotation(self, name, checkpoint=False):
+    def request_rotation(self, name, checkpoint=False, *, target_model=None):
         seat = self.seat(name)
         if not seat["thread"]:
             raise ValueError("Seat has no native thread to rotate")
         current = self.store.rotation(name)
         if current and current["phase"] not in {"pending", "failed"}:
             raise ValueError("Rotation is already in progress")
+        if current and target_model is None:
+            target_model = current["target_model"]
         with self.db:
             self.db.execute("""
-                INSERT INTO rotations (seat,phase,checkpoint) VALUES (?,'pending',?)
+                INSERT INTO rotations (seat,phase,checkpoint,target_model) VALUES (?,'pending',?,?)
                 ON CONFLICT(seat) DO UPDATE SET phase='pending', checkpoint=excluded.checkpoint,
-                    turn=NULL, handover=NULL, error=NULL
-            """, (name, checkpoint))
+                    target_model=excluded.target_model, turn=NULL, handover=NULL, error=NULL
+            """, (name, checkpoint, target_model))
         return self.seat_status(name)
 
     async def request_handover(self, name):
@@ -675,7 +693,7 @@ class Engine:
         return {"stored": True, "generation": data["generation"]}
 
     async def start_successor(self, name, rotation) -> bool:
-        seat = self.effective_seat(name)
+        seat = self.successor_seat(name, rotation)
         generation = self.seat(name)["generation"] + 1
         try:
             candidate = await sessions.start(self.runtime, seat, generation)
@@ -724,6 +742,8 @@ class Engine:
                             (name, generation, rotation["successor"], self.now()))
             self.db.execute("UPDATE generations SET archive_error='Archive pending' WHERE thread=?",
                             (seat["thread"],))
+            if rotation["target_model"] is not None:
+                self.save_model(name, json.loads(rotation["target_model"]))
             self.db.execute("DELETE FROM rotations WHERE seat=?", (name,))
         self.sessions.bind(rotation["successor"])
         self.standing_seen.pop(seat["thread"], None)
@@ -944,8 +964,9 @@ class Engine:
             if declared:
                 if name not in states:
                     states[name] = self.seat_status(name)
-                wait = self.delivery_wait(message, states[name], self.seat_budget(name, budget),
-                                          busy[self.project.seats[name].local], forced=entry["forced"])
+                routed = self.admission_seat(name, self.store.rotation(name))
+                wait = self.delivery_wait(message, states[name], self.seat_budget(routed, budget),
+                                          busy[routed.local], forced=entry["forced"])
             queued.append(message | {"effective_priority": entry["priority"], "delivery_wait": wait,
                                      "force_available": declared,
                                      "earlier_id": entry["first_id"] if entry["first_id"] != entry["id"] else None})
@@ -1016,10 +1037,11 @@ class Engine:
             raise ValueError("Finish your current turn to free its slot")
         if not self.connected:
             raise ValueError("Codex is disconnected")
-        local = self.project.seats[recipient["name"]].local
-        if self.project.seats[victim["name"]].local != local:
+        routed_seat = self.effective_seat(recipient["name"])
+        local = routed_seat.local
+        if self.effective_seat(victim["name"]).local != local:
             raise ValueError("Choose a seat in the same execution pool")
-        budget = self.seat_budget(recipient["name"], self.budget())
+        budget = self.seat_budget(routed_seat, self.budget())
         if not budget["discretionary"]:
             raise ValueError(f"New turns are waiting on budget: {budget['reason']}")
         if recipient["stopped"] or recipient["state"] in {"error", "recovering"}:
@@ -1218,48 +1240,92 @@ class Engine:
             for row in rows
         ]
 
-    def effective_seat(self, name):
+    def model_selection(self, name, settings):
         seat = self.project.seats[name]
-        if seat.local:
+        if settings is None or (seat.local and "local" not in settings):
             return seat
-        settings = self.store.setting(f"seat.model:{name}")
-        return replace(seat, **settings) if settings else seat
+        local = settings.get("local", seat.local)
+        return replace(seat, **settings, web_search=seat.web_search and not local)
+
+    def effective_seat(self, name):
+        return self.model_selection(name, self.store.setting(f"seat.model:{name}"))
+
+    def successor_seat(self, name, rotation):
+        if rotation["target_model"] is not None:
+            return self.model_selection(name, json.loads(rotation["target_model"]))
+        return self.effective_seat(name)
+
+    @staticmethod
+    def model_summary(seat):
+        return {"model": seat.model, "effort": seat.effort, "provider": "local" if seat.local else "cloud"}
+
+    def save_model(self, name, settings):
+        self.store.save_setting(f"seat.model:{name}", settings)
+        self.store.save_setting(f"seat.warm:{name}", None)
+
+    def change_model(self, name, settings):
+        rotation = self.store.rotation(name)
+        if rotation and rotation["target_model"] is not None and rotation["phase"] not in {"pending", "failed"}:
+            raise ValueError("A provider handoff is already running for this seat")
+        if self.seat(name)["thread"] and self.effective_seat(name).local != self.model_selection(name, settings).local:
+            self.request_rotation(name, checkpoint=True, target_model=json.dumps(settings))
+        else:
+            with self.db:
+                if rotation and rotation["target_model"] is not None:
+                    if rotation["phase"] == "pending" and not rotation["successor"]:
+                        self.db.execute("DELETE FROM rotations WHERE seat=?", (name,))
+                    else:
+                        self.db.execute("UPDATE rotations SET phase='failed', target_model=NULL WHERE seat=?", (name,))
+                self.save_model(name, settings)
 
     async def seat_models(self, op, args):
         name = args.get("seat", self.project.inbox_seat)
         self.seat(name)
-        if op == "seat.models.set" and self.project.seats[name].local:
-            raise ValueError("Local seat models are selected in the factory configuration")
+        inference = self.project.local_inference
+        levels = {}
+        for seat in self.project.seats.values():
+            if seat.local:
+                levels.setdefault(seat.model, set()).add(seat.effort)
+        if inference:
+            levels.update(dict(inference.models))
+        local_catalogue = {key: {"label": key, "efforts": [level for level in EFFORTS if level in accepted]}
+                           for key, accepted in levels.items()}
         catalogue = {}
         if self.connected:
             try:
                 async with asyncio.timeout(sessions.CHECK_TIMEOUT_SECONDS):
                     catalogue = await self.runtime.models()
-            except (CodexError, TimeoutError) as exc:
-                if op == "seat.models.set":
-                    raise ValueError("Could not load the Codex model list. Try again shortly.") from exc
-
+            except (CodexError, TimeoutError):
+                pass
         if op == "seat.models.set":
             model, effort = args.get("model"), args.get("effort")
-            configured = self.project.seats[name]
+            provider = args.get("provider", "cloud")
             if model == "" and effort == "":
-                # Explicitly restore the provider default after a turn-level override.
-                default = next((key for key, entry in catalogue.items() if entry["default"]), None)
-                if configured.model is None and default is None:
-                    raise ValueError("Codex did not report a default model")
-                settings = None if configured.model else {"model": default, "effort": configured.effort}
-            elif isinstance(model, str) and model in catalogue and effort in catalogue[model]["efforts"]:
-                settings = {"model": model, "effort": effort}
+                configured = self.project.seats[name]
+                settings = None
+                if configured.model is None:
+                    # Turn-level overrides need an explicit provider default to reset them.
+                    default = next((key for key, entry in catalogue.items() if entry["default"]), None)
+                    if default is None:
+                        raise ValueError("Codex did not report a default model")
+                    settings = {"model": default, "effort": configured.effort, "local": configured.local}
+            elif (provider in ("cloud", "local") and isinstance(model, str)
+                  and (entry := (local_catalogue if provider == "local" else catalogue).get(model))
+                  and effort in entry["efforts"]):
+                settings = {"model": model, "effort": effort, "local": provider == "local"}
             else:
-                raise ValueError("Choose a model and reasoning level that Codex currently offers")
-            with self.db:
-                self.store.save_setting(f"seat.model:{name}", settings)
-                self.store.save_setting(f"seat.warm:{name}", None)
+                raise ValueError("Choose an available provider, model and reasoning level")
+            self.change_model(name, settings)
 
-        seats = [self.effective_seat(seat) for seat in self.project.seats]
-        return {"seat": name, "catalogue": catalogue, "seats": [
-            {"name": seat.name, "model": seat.model, "effort": seat.effort, "provider": "local" if seat.local else "cloud"} for seat in seats
-        ]}
+        rows = []
+        for key in self.project.seats:
+            entry = {"name": key} | self.model_summary(self.effective_seat(key))
+            rotation = self.store.rotation(key)
+            if rotation and rotation["target_model"] is not None:
+                entry.update(pending_model=self.model_summary(self.successor_seat(key, rotation)),
+                             rotation=rotation["phase"], rotation_error=rotation["error"])
+            rows.append(entry)
+        return {"seat": name, "catalogue": catalogue, "local_catalogue": local_catalogue, "seats": rows}
 
     async def handle(self, op, args, actor):
         name = args.get("seat")

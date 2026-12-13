@@ -1,3 +1,4 @@
+from dataclasses import replace
 import asyncio
 import shutil
 from base64 import b64encode
@@ -389,7 +390,9 @@ def test_inbox_changes_model_for_next_turn_and_can_restore_defaults(tmp_path):
     root = Path(__file__).resolve().parents[1]
     repo = tmp_path / "example"
     shutil.copytree(root / "examples/two-modules", repo)
-    project = config.load(root / "factory.toml", repo / "project.toml")
+    project = replace(config.load(root / "factory.toml", repo / "project.toml"), local_inference=config.LocalInference(
+        "http://127.0.0.1:39188/v1", 4, 131072, models=(("qwen4-local", ("low", "high")),),
+    ))
 
     class ModelRuntime(FakeCodex):
         async def models(self):
@@ -434,6 +437,16 @@ def test_inbox_changes_model_for_next_turn_and_can_restore_defaults(tmp_path):
                 page = await client.post(path, data={"choice": "test-model|medium", "reset": "1"}, headers=headers)
                 assert page.status == 200
                 assert engine.effective_seat("strategist").effort == project.seats["strategist"].effort
+                assert "Local · qwen4-local" in body
+                other = next(seat for seat in project.seats if seat != "strategist")
+                path = "/seat-models?seat=" + other
+                page = await client.post(path, data={"choice": "local|qwen4-local|medium"}, headers=headers)
+                assert page.status == 400
+                page = await client.post(path, data={"choice": "local|qwen4-local|high"}, headers=headers)
+                assert page.status == 200 and engine.effective_seat(other).local
+                assert engine.effective_seat(other).effort == "high"
+                page = await client.post(path, data={"choice": "cloud|test-model|medium"}, headers=headers)
+                assert page.status == 200 and not engine.effective_seat(other).local
         finally:
             await engine.close()
 

@@ -29,7 +29,7 @@ OPERATIONS = {
                         "If its seat is idle and slots are full, specify the active seat to free a slot. "
                         "Earlier messages on the same route still go first and pacing still applies.",
                         {"id": INT}, {"seat": TEXT}),
-    "seat.list": ("message", "List declared seats, their capabilities, and their current activity and linked tasks.",
+    "seat.list": ("message", "List declared seats with their effective provider, model, reasoning level, capabilities, activity and linked tasks.",
                   {}, {}),
     "objective.list": ("task_read", "List the human's explicitly approved objective IDs and scope.",
                        {}, {}),
