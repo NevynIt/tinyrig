@@ -121,6 +121,10 @@ def test_task_pause_holds_delivery_and_managed_writes(tmp_path):
             held = await engine.dispatch("task.pause", {"id": task, "reason": reason})
             assert held["paused"] and held["status"] == "assigned"
             await engine.step()
+            assert "builder" not in native.active
+            with engine.db:
+                engine.store.enqueue("project_manager", "builder", "Here is an independent note.", task_id=task)
+            await engine.step()
             started = native.active["builder"]
             assert not started.writable and f"Paused: {reason}" in started.text
             with pytest.raises(ValueError, match="unpause"):
@@ -131,7 +135,6 @@ def test_task_pause_holds_delivery_and_managed_writes(tmp_path):
             await engine.dispatch("task.unpause", {"id": task})
             await engine.step()
             assert "Task hold: clear." in native.active["builder"].text
-            await native.complete("builder")
             assert "Task assignment" in native.active["builder"].text
             await native.call("builder", "task.start", id=task)
             await engine.dispatch("task.pause", {"id": task, "reason": reason})

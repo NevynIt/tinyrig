@@ -1,21 +1,25 @@
 # Label Line demo
 
-Two Python modules normalize and format one line. The contract lives in `interfaces/label.toml` and the command in `integration/label.py`.
+Label Line is TinyRig's sample project. Two Python modules normalize and format one line under a shared [interface contract](interfaces/label.toml). The shipped command trims outer whitespace and displays the text in brackets. [Baseline usage](docs/usage.md)
 
-Run the baseline in this directory.
+Run the smoke check and baseline tests from this directory or the demo working copy.
 
 ```bash
-python3 -B -m integration.label '  Hello World  '
+python3 -B -m integration.label '  Hello World  ' # [Hello World]
 python3 -B -m unittest discover -s tests
 ```
 
-From the TinyRig checkout, run `./scripts/demo --login --start` after setup. It makes a writable copy outside the checkout, validates the paired configurations, and prints the demo directory and Inbox address. Open Inbox, check the connection with an ordinary question, then explicitly authorize this objective. [TinyRig quick start](../../README.md)
+## Compact-mode exercise
+
+If you’re in the shipped example, use the quick start in TinyRig’s main README to launch a writable demo copy. In the demo’s Inbox, send the following scope with **Authorize work described in this message** checked.
 
 > Add `--compact` to `python3 -B -m integration.label`. Keep the existing default behaviour. Compact mode collapses runs of whitespace and casefolds the input in the normalizer, then formats it as `label: <text>` in the formatter, with `label: (empty)` for blank content. Coordinate the contract, both module changes, command assembly, independent tests, build verification, and usage notes through the backlog. Report the verified result in Inbox.
 
-The Project Manager should accept the Architect’s contract before assigning the two independent module tasks. Once the modules are accepted, the Integrator can assemble the command. Testing can then exercise the assembled result, Builder verifies the full suite, and Documentation updates the usage notes. The Strategist reports the result.
+Follow the Architect's contract through acceptance, the two independent module assignments, and integration. Then look for test evidence, a full build check, updated usage notes, and the Strategist's report in Inbox.
 
-Verify the accepted outputs from the demo directory printed by the script.
+## Check the result
+
+Run these checks in the demo working copy after the team implements and submits the change. The compact examples show the expected new behavior.
 
 ```bash
 python3 -B -m integration.label '  Mixed   Case  '           # [Mixed   Case]

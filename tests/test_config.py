@@ -67,18 +67,24 @@ def config_files(tmp_path):
     return factory, project
 
 
-def test_legacy_allowance_floor_is_ignored(config_files):
+def test_legacy_allowance_settings_are_ignored(config_files):
     _, project = config_files
-    project.write_text(PROJECT + "\n[budget]\nminimum_remaining = 20\nremaining_at_reset = 6\n")
+    project.write_text(PROJECT + "\n[budget]\nminimum_remaining = 20\ntolerance = 4\nremaining_at_reset = 6\n")
     budget = load(*config_files).budget
     assert budget.remaining_at_reset == 6
     assert not hasattr(budget, "minimum_remaining")
+    assert not hasattr(budget, "tolerance")
 
 
 def test_compiles_role_and_provenance(config_files):
     project = load(*config_files)
     alpha = project.seats["alpha"]
     assert alpha.name != project.seats["beta"].name
+    for seat in project.seats.values():
+        assert "Prove the happy path first." in seat.prompt
+        assert "the relevant acceptance checks pass." in seat.prompt
+    assert "Before each unfamiliar piece of work, research it online." in alpha.prompt
+    assert "Take reasonable risks within approved work and your sandbox." in alpha.prompt
     assert alpha.write == (project.repository / "modules/a",)
     assert alpha.shell and not project.seats["project_manager"].shell
     assert "Keep ownership of the next action when work stalls" in project.seats["project_manager"].prompt
@@ -101,11 +107,20 @@ def test_compiles_role_and_provenance(config_files):
         "tinyrig.seat_identity",
         "tinyrig.file_permissions",
         "tinyrig.shell_workspace",
+        "tinyrig.working_style",
         "tinyrig.routing_protocol",
     ]
     assert "\n\n".join(layer["text"] for layer in compiled["prompt_layers"]) == compiled["base_prompt"]
     assert compiled["skills"][0]["instructions"] == "Read the interface before writing."
     assert compiled["runtime_context"]
+
+
+def test_project_can_set_seat_priority(config_files):
+    _, path = config_files
+    path.write_text(PROJECT.replace('module = "modules/a"', 'module = "modules/a"\npriority = 45'))
+    seats = load(*config_files).seats
+    assert seats["alpha"].priority == 45 and seats["beta"].priority == 0
+    assert seats["strategist"].priority == 30 and seats["project_manager"].priority == 10
 
 
 def test_project_can_narrow_permissions(config_files):

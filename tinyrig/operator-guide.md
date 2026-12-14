@@ -1,22 +1,26 @@
-# TinyRig quick reference
+# TinyRig operator quick reference
 
-## Inbox
+## Ask, approve, and follow work
 
-Send questions and feedback with the approval checkbox clear. To approve a defined piece of work, write or confirm its scope, check **Authorize work described in this message**, and send. TinyRig records the objective and handles the ID. The Strategist routes the scope to the Project Manager, who assigns it and accepts results against the task criteria.
+Leave the approval checkbox (**Authorize work described in this message**) clear for questions, feedback, and evidence on existing work. To approve a defined scope, check the box and send. Look for **You** and **Approved work O…** in history. If the send outcome is unclear, use **Refresh** and check for the same scope before resending. The Strategist routes the objective to the Project Manager, who assigns tasks and decides whether submitted evidence meets their criteria.
 
-The dots across the header show active seats. Click the dots or the line for seat names, linked tasks, queued work, budget waits, and stalled tasks. The allowance ring opens two dials. **Stop** on the outer dial holds all new turns. **Use now** uses headroom above the reset target and remains subject to account limits and the configured floor. The inner dial sets how much to keep at reset. Messages and activity update while Inbox is visible. **Refresh** checks immediately. If it is unclear whether an approval went through, check the history for the same scope before resending. Closing Inbox leaves the service running.
+For a human-operated check, get the task ID, exact candidate, procedure, and pass condition. Report what you observed and which steps you could perform. Closing Inbox leaves the service running.
 
-Open **Standing authorizations** in the activity menu to view or edit the short list of decisions that apply within approved objectives. The Strategist summarizes your standing decisions there, tells you what changed, and checks the file before asking you to decide.
+## Inbox controls
 
-For a human-operated check, get the exact candidate, procedure and pass condition. Report what actually happened and give the task ID if you have it. Leave approval unchecked when supplying evidence for existing work.
+- **Seat activity** shows running seats and waits. Choose **Tell me more** for task and delivery details, **Objectives** for scope and progress, or **Codex sessions** to read current and archived conversations.
+- **Queued messages** shows waiting deliveries. Expand one to read it. **Force send** can bypass TinyRig's budget hold for one message once its recipient has a slot and any earlier messages from the same sender have gone first. Codex still enforces account limits. Read the receipt on the queue page.
+- **Standing authorizations** holds decisions that apply within approved objectives. The Strategist checks it before asking for decisions and sends a note after updating it.
+- **Models and reasoning → Edit** applies the selected Codex settings on the seat's next turn and keeps its conversation. **Use factory settings** restores the configured defaults.
+- **Allowance** opens the pacing and reset-target dials. Changes preview first and save after 10 seconds without another adjustment. **Stop** holds normal admission while active turns finish. **Use now** opens available headroom above the target. **Set linear pacing** returns the outer dial to its midpoint.
 
 ## Command line
 
-Run commands in a project directory or a subdirectory. TinyRig finds the nearest project configuration and uses its private state. `tinyrig validate` shows the config, repository and state it selected. Use `tinyrig --state-dir PATH COMMAND` for a service started with a custom state path. An exported `TINYRIG_STATE_DIR` also overrides folder selection.
+Run commands in the project directory or a subdirectory. `tinyrig validate` shows the selected configuration and state. For a service with a custom state directory, pass `tinyrig --state-dir PATH COMMAND` or set `TINYRIG_STATE_DIR`.
 
-- `tinyrig status` shows the running team. `tinyrig seat list` shows seat states and any known task linked to each running turn.
-- `tinyrig task list`, `tinyrig task show T001`, and `tinyrig task log T001` show work, evidence and decisions. Use the actual task ID.
-- `tinyrig prompt strategist` and `tinyrig inspect strategist` show the prompt layers and grants. Substitute the configured seat name.
-- In terminal-only use, `tinyrig seat send strategist "QUESTION"` sends a message and `tinyrig message list strategist` shows replies. To authorize work there, use `tinyrig objective authorize "SCOPE"` and send the returned objective ID to the Strategist. The Inbox checkbox performs both steps when using the browser.
-- `tinyrig budget status` shows the current allowance, reset and pacing decision. The operator can use `tinyrig budget pause` or `tinyrig budget resume` to hold or resume discretionary work. `tinyrig budget target PERCENT` sets the desired percentage left at reset. `tinyrig budget resume --override` bypasses pacing for the whole project's queue until normal pacing is restored with `tinyrig budget resume`. The provider limit and your current reset target still apply with ChatGPT sign-in.
-- Use `tinyrig COMMAND --help` for command options.
+- `tinyrig status` and `tinyrig seat list` show the running team. `tinyrig inspect SEAT` and `tinyrig prompt SEAT` show resolved grants and instructions.
+- `tinyrig seat send SEAT "QUESTION"` sends a message. `tinyrig message list SEAT` shows recent messages for the seat. To approve work in the terminal, run `tinyrig objective authorize "SCOPE AND SUCCESS CHECK"`, then send the returned ID to the configured Inbox seat.
+- `tinyrig objective list`, `tinyrig task list`, `tinyrig task show TASK`, and `tinyrig task log TASK` show scope, assignments, evidence, and decisions.
+- `tinyrig queue list SEAT` shows the active delivery and queue. The Strategist and Project Manager can read seat queues. The Project Manager and operator can promote or cancel waiting messages and interrupt a turn.
+- `tinyrig budget status` explains admission. `tinyrig budget pause` holds discretionary work and `tinyrig budget resume` restores normal pacing. `tinyrig budget target PERCENT` sets the reset reserve. `tinyrig budget resume --override` bypasses the project's pacing curve while the reset target and provider account limits still apply with ChatGPT sign-in.
+- `tinyrig COMMAND --help` shows options for a command.

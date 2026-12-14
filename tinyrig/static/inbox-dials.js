@@ -1,9 +1,10 @@
-import "./inbox-budget-history.js";
+import {plannedUsed, previewPacing} from "./inbox-budget-history.js";
 
 const panel = document.querySelector("#budget");
 const get = (id) => panel.querySelector("#" + id);
 const face = panel.querySelector(".dial-face");
 const speed = get("dial-speed");
+const linear = get("dial-linear");
 const target = get("dial-target");
 const startAngle = 140;
 const sweep = 260;
@@ -14,6 +15,9 @@ const resetTime = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeS
 let snapshot;
 let dragged;
 let dragBounds;
+let dragStart;
+let saveTimer;
+const pending = new Set();
 let saving = false;
 let readVersion = 0;
 let error = "";
@@ -54,16 +58,13 @@ get("keep-track").setAttribute("d", arc(startAngle, endAngle, 59));
 function previewPlan() {
   const elapsed = snapshot?.pacing_elapsed_fraction;
   if (elapsed == null) return null;
-  const position = Number(speed.value) / 100;
-  const spendable = 100 - Number(target.value);
-  if (position === 1) return spendable;
-  const weight = position / (1 - position) * Math.exp(6 * (position - .5));
-  return spendable * elapsed * weight / (1 - elapsed + elapsed * weight);
+  return plannedUsed(elapsed, Number(speed.value), Number(target.value));
 }
 
 function renderPlan(plan) {
-  get("budget-plan").textContent = percent(plan);
-  const angle = startAngle + sweep * (plan ?? 0) / 100;
+  const visiblePlan = plan == null ? null : Math.round(plan * 10) / 10;
+  get("budget-plan").textContent = percent(visiblePlan);
+  const angle = startAngle + sweep * (visiblePlan ?? 0) / 100;
   const from = point(angle, 71);
   const to = point(angle, 86);
   const marker = get("plan-marker");
@@ -82,11 +83,14 @@ function renderControls(preview = false) {
   get("budget-target").textContent = percent(Number(target.value));
   speed.setAttribute("aria-valuetext", speed.value === "0" ? "Stop" : speed.value === "100" ? "Use now" : percent(Number(speed.value)));
   target.setAttribute("aria-valuetext", percent(Number(target.value)) + " left at reset");
+  linear.setAttribute("aria-pressed", Number(speed.value) === 50);
   renderPlan(preview ? previewPlan() : snapshot?.ideal_used_percent);
+  if (snapshot) previewPacing(Number(speed.value), Number(target.value));
 }
 
 function renderBudget() {
   speed.disabled = target.disabled = !snapshot;
+  linear.disabled = !snapshot || saving;
   const reset = get("budget-reset");
   if (Number.isFinite(snapshot?.resets_at)) {
     const date = new Date(snapshot.resets_at * 1000);
@@ -98,31 +102,29 @@ function renderBudget() {
   }
   if (snapshot) {
     const remaining = snapshot.remaining_percent;
-    const used = remaining == null ? null : 100 - remaining;
+    const used = snapshot.used_percent;
     get("allowance").setAttribute("aria-label", remaining == null ? "Allowance unavailable" : `Allowance, ${percent(remaining)} left`);
     get("allowance-arc").setAttribute("stroke-dasharray", `${remaining ?? 0} 100`);
     get("remaining").textContent = percent(remaining);
     get("budget-used").textContent = percent(used);
     get("used-arc").setAttribute("d", arc(startAngle, startAngle + sweep * (used ?? 0) / 100, 78));
-    if (!dragged && !saving) {
-      speed.value = snapshot.speed_position;
-      target.value = snapshot.target_remaining_percent;
-    }
+    if (!saving && dragged !== speed && !pending.has(speed)) speed.value = snapshot.speed_position;
+    if (!saving && dragged !== target && !pending.has(target)) target.value = snapshot.target_remaining_percent;
   }
   const reason = snapshot?.reason;
   const state = {
     "stopped by operator": "Stopped",
-    "ahead of pacing or at reserve": "Pacing wait",
+    "ahead of pacing or at reserve": "0% ready",
     "reset target reached": "Held for reset",
     "provider account limit": "Account limit",
     "near a shorter account limit": "Short-window limit",
     "paused by operator": "Paused",
   }[reason];
-  get("dial-state").textContent = error || (saving ? "Saving…" : dragged ? "Preview" :
+  get("dial-state").textContent = error || (saving ? "Saving…" : dragged ? "Preview" : pending.size ? "Preview · saves after 10s" :
     state || (snapshot?.available_now_percent > 0 ? percent(snapshot.available_now_percent) + " ready" :
       snapshot?.remaining_percent == null ? "Allowance unavailable" : ""));
   get("dial-state").title = error || reason || "";
-  renderControls(Boolean(dragged || saving));
+  renderControls(Boolean(dragged || pending.size || saving));
 }
 
 export async function refreshBudget() {
@@ -140,18 +142,28 @@ export async function refreshBudget() {
   }
 }
 
-async function save(input) {
-  if (saving || !snapshot) return;
+function scheduleSave() {
+  error = "";
+  clearTimeout(saveTimer);
+  if (pending.size) saveTimer = setTimeout(save, 10_000);
+  renderBudget();
+}
+
+async function save() {
+  if (saving || dragged || !snapshot || !pending.size) return;
+  const changes = {};
+  if (pending.has(speed)) changes.speed = Number(speed.value);
+  if (pending.has(target)) changes.target = Number(target.value);
+  pending.clear();
   saving = true;
   readVersion++;
   error = "";
   renderBudget();
   try {
-    const field = input === speed ? "speed" : "target";
     const response = await fetch("budget", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({[field]: Number(input.value)}),
+      body: JSON.stringify(changes),
     });
     if (!response.ok) throw new Error(await response.text());
     snapshot = await response.json();
@@ -185,17 +197,26 @@ for (const input of [speed, target]) {
       event.preventDefault();
     }
   });
-  input.addEventListener("input", () => renderControls(true));
-  input.addEventListener("change", () => save(input));
+  input.addEventListener("input", () => {
+    pending.add(input);
+    scheduleSave();
+  });
 }
+linear.addEventListener("click", () => {
+  speed.value = "50";
+  pending.add(speed);
+  scheduleSave();
+});
 face.addEventListener("pointerdown", (event) => {
-  if (!snapshot || saving || event.button !== 0 || !event.isPrimary) return;
+  if (event.target === linear || !snapshot || saving || event.button !== 0 || !event.isPrimary) return;
   const bounds = get("dial-graphic").getBoundingClientRect();
   const {position, radius} = coordinates(event, bounds);
   if (radius < 39 || radius > 127) return;
   event.preventDefault();
   dragBounds = bounds;
   dragged = radius < 82 ? target : speed;
+  dragStart = dragged.value;
+  clearTimeout(saveTimer);
   dragged.focus({preventScroll: true});
   face.setPointerCapture(event.pointerId);
   get("dial-state").textContent = "Preview";
@@ -207,15 +228,16 @@ face.addEventListener("pointermove", (event) => {
 face.addEventListener("pointerup", (event) => {
   if (dragged && face.hasPointerCapture(event.pointerId)) {
     turn(coordinates(event, dragBounds).position);
-    const input = dragged;
+    pending.add(dragged);
     dragged = undefined;
-    save(input);
+    scheduleSave();
   }
 });
 face.addEventListener("lostpointercapture", () => {
   if (dragged) {
+    dragged.value = dragStart;
     dragged = undefined;
-    renderBudget();
+    scheduleSave();
   }
 });
 renderBudget();

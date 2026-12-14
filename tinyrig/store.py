@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS messages (
     task_id TEXT,
     timestamp REAL NOT NULL,
     kind TEXT NOT NULL,
+    queue_priority INTEGER NOT NULL DEFAULT 0,
+    forced_at REAL,
     state TEXT NOT NULL DEFAULT 'queued',
     thread TEXT,
     turn TEXT,
@@ -61,7 +63,8 @@ CREATE TABLE IF NOT EXISTS budget_activity (
     bucket INTEGER PRIMARY KEY,
     turns INTEGER NOT NULL DEFAULT 0,
     remaining_percent REAL,
-    resets_at REAL
+    resets_at REAL,
+    duration_minutes REAL
 );
 """
 
@@ -78,6 +81,14 @@ class Store:
             if self.setting("project", identity) != identity:
                 raise ValueError("This state directory belongs to another project repository")
             self.save_setting("project", identity)
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
+            if "queue_priority" not in columns:
+                self.db.execute("ALTER TABLE messages ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 0")
+            if "forced_at" not in columns:
+                self.db.execute("ALTER TABLE messages ADD COLUMN forced_at REAL")
+            budget_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(budget_activity)")}
+            if "duration_minutes" not in budget_columns:
+                self.db.execute("ALTER TABLE budget_activity ADD COLUMN duration_minutes REAL")
             self.db.executemany("INSERT OR IGNORE INTO seats (name) VALUES (?)", [(seat,) for seat in seats])
 
     def setting(self, key: str, default=None):
@@ -103,12 +114,12 @@ class Store:
         window = next((window for window in observation["windows"] if window["resets_at"] > now), None)
         if window:
             self.db.execute("""
-                INSERT INTO budget_activity (bucket, remaining_percent, resets_at) VALUES (?, ?, ?)
+                INSERT INTO budget_activity (bucket, remaining_percent, resets_at, duration_minutes) VALUES (?, ?, ?, ?)
                 ON CONFLICT(bucket) DO UPDATE SET
                     remaining_percent=CASE WHEN resets_at=excluded.resets_at
                         THEN MIN(remaining_percent, excluded.remaining_percent) ELSE excluded.remaining_percent END,
-                    resets_at=excluded.resets_at
-            """, (bucket, 100 - window["used_percent"], window["resets_at"]))
+                    resets_at=excluded.resets_at, duration_minutes=excluded.duration_minutes
+            """, (bucket, 100 - window["used_percent"], window["resets_at"], window.get("duration_minutes")))
         self.db.execute("DELETE FROM budget_activity WHERE bucket<?", (bucket - 7 * 86400,))
 
     def budget_history(self):
@@ -116,11 +127,15 @@ class Store:
         current = int(now) // BUDGET_BUCKET_SECONDS * BUDGET_BUCKET_SECONDS
         first = current - (BUDGET_HISTORY_BUCKETS - 1) * BUDGET_BUCKET_SECONDS
         rows = {row["bucket"]: row for row in self.db.execute("""
-            SELECT bucket, turns, remaining_percent, resets_at FROM budget_activity
+            SELECT bucket, turns, remaining_percent, resets_at, duration_minutes FROM budget_activity
             WHERE bucket BETWEEN ? AND ? ORDER BY bucket
         """, (first, current))}
         if not rows:
             return []
+        durations = {window["resets_at"]: window.get("duration_minutes")
+                     for window in self.setting("allowance", {}).get("windows", ())}
+        durations.update({row["resets_at"]: row["duration_minutes"] for row in rows.values()
+                          if row["duration_minutes"] is not None})
         minimum = {}
         points = []
         for bucket in range(next(iter(rows)), current + 1, BUDGET_BUCKET_SECONDS):
@@ -131,7 +146,8 @@ class Store:
                 remaining = minimum[resets_at] = min(remaining, minimum.get(resets_at, 100))
             minutes = max(1, min((now - bucket) / 60, BUDGET_BUCKET_SECONDS / 60))
             points.append({"time": bucket, "turns_per_minute": round(row["turns"] / minutes, 3) if row else 0,
-                           "remaining_percent": remaining, "resets_at": resets_at})
+                           "remaining_percent": remaining, "resets_at": resets_at,
+                           "duration_minutes": durations.get(resets_at)})
         return points
 
     def enqueue(self, sender, recipient, body, task_id=None, kind="message", *, processed=False):
@@ -184,6 +200,31 @@ class Store:
             WHERE task_id=? AND recipient=? AND kind='assignment'
                 AND state IN ('queued', 'failed', 'uncertain')
         """, (task_id, owner))
+
+    def queue_order(self, recipient=None):
+        # A promoted message lends its priority to earlier messages on the same route.
+        return self.db.execute("""
+            WITH pending AS (
+                SELECT id, sender, recipient, forced_at, MIN(id) OVER (PARTITION BY sender, recipient) AS first_id,
+                    MAX(queue_priority) OVER (
+                        PARTITION BY sender, recipient ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
+                    ) AS priority
+                FROM messages
+                WHERE state='queued' AND (? IS NULL OR recipient=?)
+            )
+            SELECT *, forced_at IS NOT NULL AND id=first_id AS forced
+            FROM pending
+        """, (recipient, recipient)).fetchall()
+
+    def reorder_queue(self, ids):
+        prior = self.db.execute("""
+            SELECT id FROM messages WHERE state='queued' AND queue_priority > 0
+            ORDER BY queue_priority DESC, id
+        """)
+        order = list(dict.fromkeys([*ids, *(row["id"] for row in prior)]))
+        with self.db:
+            self.db.executemany("UPDATE messages SET queue_priority=? WHERE id=?",
+                                enumerate(reversed(order), start=1))
 
     def message(self, message_id):
         row = self.db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()

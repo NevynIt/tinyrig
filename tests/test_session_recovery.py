@@ -1,6 +1,7 @@
 import asyncio
 import os
 import shutil
+from dataclasses import replace
 
 import pytest
 
@@ -66,6 +67,87 @@ def test_unloaded_session_is_probed_only_on_demand_and_other_seats_can_run(tmp_p
             assert runtime.resumes == [thread]
             assert runtime.turns[-1][1] == thread
             assert engine.store.message(requested["id"])["state"] == "delivered"
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("recoverable", [True, False])
+def test_priority_keeps_the_only_slot_until_initial_session_check_answers(tmp_path, recoverable):
+    async def verify():
+        factory = project()
+        factory = replace(factory, budget=replace(factory.budget, max_concurrent=1))
+        engine = Engine(factory, tmp_path / "seat.db", Clock())
+        runtime = ObservableRuntime(engine)
+        await engine.open(runtime)
+        try:
+            strategist = await engine.dispatch("seat.start", {"seat": "strategist"})
+            thread = strategist["thread"]
+            engine.emit("thread/status/changed", {"threadId": thread, "status": {"type": "notLoaded"}})
+            await engine.step()
+            pending = asyncio.Event()
+
+            async def check_thread(checked_thread):
+                assert checked_thread == thread
+                await pending.wait()
+                return "idle" if recoverable else "active"
+
+            runtime.thread_status = check_thread
+            await engine.dispatch("message.send", {"recipient": "builder", "body": "Waiting work"})
+            requested = await engine.dispatch("inbox.send", {"body": "Time-sensitive question"})
+            await poll_checks(engine)
+            assert not runtime.turns
+            assert engine.store.message(requested["id"])["state"] == "queued"
+
+            pending.set()
+            await poll_checks(engine)
+            assert [entry[0] for entry in runtime.turns] == ["strategist" if recoverable else "builder"]
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("reject_start", [False, True])
+def test_capacity_failure_cools_only_the_seat_and_keeps_delivery_receipts(tmp_path, reject_start):
+    class BusyModel(ObservableRuntime):
+        async def turn(self, seat, thread, text, *, writable=True):
+            if reject_start and "First build" in text:
+                raise CodexError("Selected model is at capacity. Please try a different model.", code=-32603)
+            return await super().turn(seat, thread, text, writable=writable)
+
+    async def verify():
+        clock = Clock()
+        engine = Engine(project(), tmp_path / "seat.db", clock)
+        runtime = BusyModel(engine)
+        await engine.open(runtime)
+        try:
+            original = await engine.dispatch("message.send", {"recipient": "builder", "body": "First build"})
+            await engine.step()
+            thread = engine.seat_status("builder")["thread"]
+            if not reject_start:
+                _, _, turn, _, _ = runtime.turns[-1]
+                engine.emit("turn/completed", {"threadId": thread, "turn": {
+                    "id": turn, "status": "failed", "error": {"message": "Selected model is at capacity."},
+                }})
+            following = await engine.dispatch("message.send", {"recipient": "builder", "body": "Next build"})
+            peer = await engine.dispatch("inbox.send", {"body": "A separate question."})
+            await poll_checks(engine)
+            assert engine.seat_status("builder")["state"] == "recovering"
+            assert engine.store.message(original["id"])["state"] == "failed"
+            assert engine.store.message(peer["id"])["state"] == "delivered"
+            clock.now += sessions.CAPACITY_RETRY_SECONDS - 1
+            await poll_checks(engine)
+            assert engine.store.message(following["id"])["state"] == "queued"
+            assert thread not in runtime.checked
+
+            clock.now += 1
+            await poll_checks(engine, cycles=4)
+            assert engine.store.message(following["id"])["state"] == "delivered"
+            assert engine.store.message(original["id"])["state"] == "failed"
+            assert runtime.turns[-1][1] == thread and runtime.resumes == [thread]
+            assert engine.seat_status("builder")["generation"] == 1
         finally:
             await engine.close()
 

@@ -41,6 +41,56 @@ function line(field, maximum, color, splitAtReset = false) {
   ctx.stroke();
 }
 
+let pacing;
+
+export function plannedUsed(elapsed, speed, target) {
+  const spendable = 100 - target;
+  if (speed === 0) return 0;
+  if (speed === 100) return spendable;
+  const position = speed / 100;
+  const weight = position / (1 - position) * Math.exp(6 * (position - .5));
+  return spendable * elapsed * weight / (1 - elapsed + elapsed * weight);
+}
+
+export function previewPacing(speed, target) {
+  pacing = {speed, target};
+  if (points.length) draw();
+}
+
+function referenceLine(color, samples, dash, remainingAt) {
+  const first = points[0].time;
+  const last = points.at(-1).time;
+  if (first === last) return;
+  const windows = new Map();
+  for (const point of points) {
+    if (point.duration_minutes > 0 && !windows.has(point.resets_at)) {
+      windows.set(point.resets_at, {duration: point.duration_minutes * 60, observed: point.time});
+    }
+  }
+  ctx.save();
+  ctx.globalAlpha = .45;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  const segments = [...windows.entries()];
+  for (const [index, [reset, {duration, observed}]] of segments.entries()) {
+    const start = Math.max(first, reset - duration, index > 0 ? observed : first);
+    const end = Math.min(reset, last, segments[index + 1]?.[1].observed ?? last);
+    if (end <= start) continue;
+    const plotX = (at) => plot.left + (at - first) / (last - first) * (plot.right - plot.left);
+    for (let step = 0; step <= samples; step++) {
+      const at = start + (end - start) * step / samples;
+      const position = (at - (reset - duration)) / duration;
+      const height = y(remainingAt(position), 100);
+      if (step === 0) ctx.moveTo(plotX(at), height);
+      else ctx.lineTo(plotX(at), height);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function draw() {
   const colors = getComputedStyle(chart);
   const turns = colors.getPropertyValue("--pace");
@@ -69,6 +119,11 @@ function draw() {
   if (points.length > 1) ctx.fillText(time.format(points[0].time * 1000), plot.left, 255);
   ctx.textAlign = "right";
   ctx.fillText(time.format(points.at(-1).time * 1000), plot.right, 255);
+  referenceLine(allowance, 1, [6, 5], (elapsed) => 100 * (1 - elapsed));
+  if (pacing) {
+    referenceLine(colors.getPropertyValue("--pacing-guide"), 48, [],
+      (elapsed) => 100 - plannedUsed(elapsed, pacing.speed, pacing.target));
+  }
   line("turns_per_minute", maximum, turns);
   line("remaining_percent", 100, allowance, true);
   if (selected !== null) {
@@ -85,8 +140,7 @@ function showPoint(index = null) {
   selected = index;
   const point = points[index ?? points.length - 1];
   if (point) {
-    const remaining = point.remaining_percent == null ? "–" : number.format(point.remaining_percent) + "%";
-    detail.textContent = `${dateTime.format(point.time * 1000)} · ${number.format(point.turns_per_minute)} turns/min · ${remaining} left`;
+    detail.textContent = `${dateTime.format(point.time * 1000)} · ${number.format(point.turns_per_minute)} turns/min`;
   } else {
     detail.textContent = "History starts collecting when TinyRig runs.";
   }

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tinyrig import codex
+from tinyrig.config import WORKING_STYLE
 
 
 def seat(name, **options):
@@ -87,6 +88,48 @@ def test_compaction_override_is_scoped_to_api_key_threads(tmp_path, auth_mode):
         assert "model_auto_compact_token_limit" not in config
 
 
+def test_warm_resume_requires_the_same_seat_and_a_terminal_receipt(tmp_path):
+    async def verify():
+        builder = seat("builder")
+        runtime = codex.CodexRuntime(tmp_path / "codex", tmp_path / "seats", {"builder": builder}, None, None)
+        response = {
+            "thread": {"id": "builder-thread", "status": {"type": "systemError"}},
+            "activePermissionProfile": {"id": "tinyrig-write-builder", "extends": None},
+            "approvalPolicy": "never",
+            "instructionSources": [],
+            "cwd": str(runtime.cwd / "builder"),
+        }
+        receipt = {"id": "previous", "status": "inProgress"}
+        calls = []
+
+        async def rpc(method, args):
+            calls.append((method, args))
+            if method == "thread/resume":
+                return response
+            if method == "thread/turns/list":
+                return {"data": [receipt]}
+            return {"turn": {"id": "read-only-turn"}}
+
+        runtime._call = rpc
+        with pytest.raises(codex.CodexError, match="did not apply"):
+            await runtime.resume(builder, "builder-thread")
+        runtime._seat_by_thread["builder-thread"] = "builder"
+        assert await runtime.resume(builder, "builder-thread") == "systemError"
+        receipt["status"] = "failed"
+        assert await runtime.resume(builder, "builder-thread") == "idle"
+        builder.model = "selected-model"
+        builder.effort = "medium"
+        assert await runtime.turn(builder, "builder-thread", "Read only.", writable=False) == "read-only-turn"
+        assert calls[-1][1]["permissions"] == "tinyrig-read-builder"
+        assert calls[-1][1]["model"] == "selected-model"
+        assert calls[-1][1]["effort"] == "medium"
+        response["activePermissionProfile"]["id"] = "tinyrig-write-other"
+        with pytest.raises(codex.CodexError, match="did not apply"):
+            await runtime.resume(builder, "builder-thread")
+
+    asyncio.run(verify())
+
+
 @pytest.mark.skipif(
     not os.environ.get("TINYRIG_NATIVE_PROBE") or shutil.which("codex") is None,
     reason="set TINYRIG_NATIVE_PROBE=1 to run the installed Codex against a local test provider",
@@ -108,6 +151,8 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
     cwd = tmp_path / "seats"
     (cwd / manager.name).mkdir(parents=True)
     (cwd / manager.name / "AGENTS.md").write_text("INHERITED_AGENT_CANARY", encoding="utf-8")
+    original_prompt = manager.prompt
+    new_guidance = "\n\n" + WORKING_STYLE
     listeners = {"captured": [], "completed": asyncio.Queue()}
 
     def event(method, params):
@@ -154,6 +199,7 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
             assert await runtime.resume(manager, unknown) == "missing"
             assert await runtime.thread_status(thread_id) in {"idle", "notLoaded"}
             assert (await runtime.turn_receipt(thread_id, first))["status"] == "completed"
+            manager.prompt += new_guidance
             assert await runtime.resume(manager, thread_id) in {"idle", "notLoaded"}
             await runtime.turn(manager, thread_id, "TinyRig resume probe", writable=False)
             result = await asyncio.wait_for(listeners["completed"].get(), 8)
@@ -174,12 +220,13 @@ def test_native_prompt_tool_filter_and_resume(tmp_path, native_provider, monkeyp
     assert "thread/tokenUsage/updated" in listeners["captured"]
     assert len(native_provider.captures) == 5
     permission_instructions = []
-    for payload in native_provider.captures:
+    for index, payload in enumerate(native_provider.captures):
         tool_names = {item.get("name", item["type"]) for item in payload["tools"]}
         assert tool_names <= {"tinyrig_ping", "request_user_input"}
         assert "tinyrig_ping" in tool_names
         sources = [item for item in payload["input"] if item.get("role") == "developer"]
-        assert sources[0]["content"] == [{"type": "input_text", "text": manager.prompt}]
+        expected_prompt = manager.prompt if index == 4 else original_prompt
+        assert sources[0]["content"] == [{"type": "input_text", "text": expected_prompt}]
         assert not payload.get("instructions")
         assert "INHERITED_AGENT_CANARY" not in json.dumps(sources)
         permission_instructions.append([

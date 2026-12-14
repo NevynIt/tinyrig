@@ -17,6 +17,7 @@
   --action: #20533c;
   --on-action: #fff;
   --pace: #7041b5;
+  --pacing-guide: #966219;
   --reserve: #00766e;
   --slow: #737c79;
   --seat-neutral: #747e7b;
@@ -43,6 +44,7 @@
   --action: #3a5546;
   --on-action: #e1ece4;
   --pace: #b7a1d4;
+  --pacing-guide: #e6bf77;
   --reserve: #8ebeb3;
   --slow: #87948b;
   --seat-neutral: #a1a9a5;
@@ -166,6 +168,33 @@ h1 {
 }
 .dial-reading strong { font-size: 2.15rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .dial-reading output { margin-top: .2rem; max-width: 7rem; color: var(--pace); text-align: center; }
+.dial-detent {
+  position: absolute;
+  left: 50%;
+  top: 9%;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.dial-detent::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+  opacity: .8;
+}
+.dial-detent[aria-pressed="true"]::before { background: var(--surface); }
+.dial-detent:hover:not(:disabled) { background: var(--shadow); }
+.dial-detent:disabled { cursor: default; }
 .dial-face input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
 .dial-face:has(#dial-speed:focus-visible) .speed-handle,
 .dial-face:has(#dial-target:focus-visible) .keep-handle { stroke: var(--ink); stroke-width: 3px; }
@@ -184,7 +213,11 @@ h1 {
 .budget-history canvas:focus-visible { outline: 2px solid var(--accent); }
 .history-legend { display: flex; justify-content: center; flex-wrap: wrap; gap: .25rem .8rem; }
 .history-legend span:first-child { color: var(--pace); }
-.history-legend span:last-child { color: var(--reserve); }
+.history-legend span:nth-child(2) { color: var(--reserve); }
+.history-legend span:nth-child(3) { color: var(--muted); }
+.history-legend span:last-child { color: var(--pacing-guide); }
+.history-legend span:last-child::before { opacity: .65; }
+.history-legend span:nth-child(3)::before { border-top-style: dashed; opacity: .65; }
 .history-legend span::before { content: ""; display: inline-block; vertical-align: middle; width: .8rem;
   margin-inline-end: .3rem; border-top: 2px solid currentColor; }
 .budget-history output { min-height: 1.2em; margin-top: .2rem; }
@@ -221,6 +254,10 @@ h1 {
 .task-summary li span { color: var(--muted); }
 .task-description, .task-reason { display: block; font-size: .9rem; }
 .task-reason { white-space: pre-line; }
+.queue-entry { max-width: 100%; }
+.queue-entry > summary { cursor: pointer; }
+.queue-entry > summary span { color: var(--muted); }
+.queue-entry form { padding: .65rem 0 0; }
 .objective-summary section + section { border-top: 1px solid var(--line); margin-top: .6rem; padding-top: .5rem; }
 .objective-summary section p { margin: .18rem 0; }
 .objective-summary section header span, .objective-progress { color: var(--muted); font-size: .87rem; }

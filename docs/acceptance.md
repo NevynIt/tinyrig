@@ -1,8 +1,10 @@
 # Initial release acceptance
 
+This record covers the initial 0.1.x release and follow-up trials. See [current operating procedures](operations.md) and [verification commands](operations.md#verify) for the current checkout.
+
 The extended acceptance run started from the published 0.1.0 wheel in a fresh virtual environment and a standalone Git copy of Label Line. The public release's 32 tests passed there. The native workflow ran from the updated installed wheel as a transient systemd user unit and used a private Inbox, disposable project, and the existing Codex login.
 
-| Brief item | Evidence |
+| Release criterion | Evidence |
 | --- | --- |
 | 1. Install | Built a wheel from a fresh checkout of published `main` and installed it in a clean virtual environment |
 | 2. Supply configuration | Validated the shipped factory and the separate demo project TOML |
@@ -32,6 +34,6 @@ The seat campaign completed 139 replays and 178 native Codex turns using disposa
 
 The factory now asks seats to state the useful evidence directly in handoffs, anchor decisions to the current request and candidate, keep public interfaces small, and test the actual supported path. One LED restore check originally used a default state that hid an omitted restore. A distinctive starting state exposed that fault. Documentation used an operator-supplied concept illustration for orientation and needed verified evidence for exact controls. Focused research informed a concrete reconnect decision.
 
-At a completed task boundary and a stalled checkpoint, the context trial began with about 54,000 and 57,000 native input tokens. Native compaction, compaction plus a reminder, and fresh handover all yielded correct first-turn test fixtures. The reminder added no observed improvement. Fresh handover used around 5,000 opening tokens versus around 42,000 after compaction and took additional time and reads. In 18 follow-up comparisons, all clear assignments passed across continuation, compaction and handover. With a vague request to silence a synth, even handover missed the distinction between stopping a held note and blocking fresh notes. The measurements describe a small matched sample and count input context, including cached tokens. [Current context policy](operations.md#recover-and-manage-resources)
+At a completed task boundary and a stalled checkpoint, the context trial began with about 54,000 and 57,000 native input tokens. Native compaction, compaction plus a reminder, and fresh handover all yielded correct first-turn test fixtures. The reminder added no observed improvement. Fresh handover used around 5,000 opening tokens versus around 42,000 after compaction and took additional time and reads. In 18 follow-up comparisons, all clear assignments passed across continuation, compaction and handover. With a vague request to silence a synth, even handover missed the distinction between stopping a held note and blocking fresh notes. The measurements describe a small matched sample and count input context, including cached tokens. [Current context and recovery procedures](operations.md#sessions-and-delivery)
 
-[Reproduce the checks](operations.md#verify)
+[Independent miniMIDI pilot](../PROGRESS.md)

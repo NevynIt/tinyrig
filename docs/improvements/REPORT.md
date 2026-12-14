@@ -1,6 +1,6 @@
 # TinyRig proposed improvements
 
-**Audience:** TinyRig maintainers · **Owner:** Continuous Improvement · **Baseline:** released `a36beff` · **Scope:** O001, proposals only.
+Maintainer proposal O001, prepared by Continuous Improvement against release commit `a36beff`. The [operator walkthrough](../guide/README.md#authorize-the-change) describes how to confirm an approval in Inbox today.
 
 **Decision:** Prioritize an Inbox receipt for explicit work authorization. Keep it separate from task progress and acceptance. Defer broader delivery status and retry changes unless follow-up checks show that the receipt and recovery guidance are insufficient.
 
@@ -8,7 +8,7 @@
 
 **Operator journey.** An operator asks or steers in Inbox, then explicitly authorizes a defined scope. Immediately after sending, they need to know whether approval was recorded, which objective to follow, and whether it is safe to try again. Approval is not Strategist delivery, assignment, or acceptance.
 
-**Released behavior and evidence.** The UX seat traced the request from browser to engine. For an authorized send, the [engine](../../tinyrig/engine.py#L638-L661) records the objective and queues the Strategist message in one transaction, returns the objective ID and message state, and prefixes the history entry with `Approved work` and the ID. The [Inbox POST handler](../../tinyrig/inbox.py#L141-L162) discards that result and returns HTTP 204. The [browser code](../../tinyrig/static/inbox.js#L43-L77) resets the form after POST success, then shows “Message sent.” when history refreshes or “Message sent. Refresh to see the latest messages.” when refresh fails. Neither status gives the objective ID. If the POST response itself is lost, the form is not reset; it can still contain the text with authorization checked even if the transaction committed. Resending then could authorize the same scope again. The operator can reconcile via Inbox **Refresh** or `tinyrig objective list` against the same instance.
+**Baseline behavior and evidence.** The UX seat traced the request through `tinyrig/engine.py`, `tinyrig/inbox.py`, and `tinyrig/static/inbox.js` at `a36beff`. The engine records the objective and queues the Strategist message in one transaction. It returns the objective ID and prefixes the history entry with `Approved work` and the ID. The POST handler returns HTTP 204. After a successful POST, the browser clears the form and shows a generic confirmation. If the response is lost after the transaction commits, the draft can still appear with authorization checked. Resending could authorize the same scope again.
 
 **Why first.** This is the boundary between discussion and permission to act. The generic confirmation recurs on every Inbox approval; the frequency of refresh failures, lost responses, and duplicate approvals is unknown. A duplicate could lead to parallel planning or conflicting work. [Earlier release acceptance](../acceptance.md#initial-release-acceptance) verified a durable Inbox approval and a live workflow, not these failure branches. UX and Continuous Improvement inspected the baseline source; we did not reproduce either failure in a live browser, count incidents, or test a patch.
 

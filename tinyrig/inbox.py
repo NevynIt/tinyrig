@@ -34,6 +34,10 @@ SECURITY_HEADERS = {
 }
 
 
+def _sender_name(sender: str) -> str:
+    return "You" if sender == "human" else sender.replace("_", " ").replace("-", " ").title()
+
+
 def _render_history(messages: list[dict[str, Any]]) -> str:
     if not messages:
         return '<p class="empty">Send a message to the Strategist to begin.</p>'
@@ -41,7 +45,7 @@ def _render_history(messages: list[dict[str, Any]]) -> str:
     for message in messages:
         sender = message["sender"]
         human = sender == "human"
-        name = "You" if human else sender.replace("_", " ").replace("-", " ").title()
+        name = _sender_name(sender)
         timestamp = datetime.fromtimestamp(message["timestamp"], UTC)
         classes = "message you" if human else "message"
         parts.append(f'<article class="{classes}" data-message-id="{int(message["id"])}">')
@@ -135,7 +139,7 @@ def _render_task_summary(tasks: list[dict], queues: list[dict], issues: list[dic
             parts.append(f'<span class="task-description">{escape(description)}</span></li>')
         parts.append("</ul>")
     if queues:
-        parts.append("<h2>Queued messages by seat</h2><ul>")
+        parts.append('<h2>Queued messages by seat</h2><p><a href="queue">Read queued messages</a></p><ul>')
         for queue in queues:
             count = queue["count"]
             detail = f"{count} {'message' if count == 1 else 'messages'} · {queue['reason']}"
@@ -199,9 +203,11 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
         <div class="inbox-panel">
           <ul id="activity-list">{activity["details"]}</ul>
           <a data-snapshot="task-summary" href="task-summary">Tell me more</a>
+          <a href="queue">Queued messages</a>
           <a data-snapshot="objective-summary" href="objectives">Objectives</a>
           <a href="standing">Standing authorizations</a>
           <a href="session">Codex sessions</a>
+          <a href="seat-models">Models and reasoning</a>
         </div>
       </details>
       <details id="budget">
@@ -226,6 +232,8 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
               <circle id="keep-handle" r="6.2" class="keep-handle"/>
             </svg>
             <div class="dial-reading"><strong id="remaining">–</strong><span>left</span><output id="dial-state">Loading allowance</output></div>
+            <button type="button" class="dial-detent" id="dial-linear" aria-label="Set linear pacing"
+                    aria-pressed="false" title="Linear pacing" disabled></button>
             <input id="dial-speed" type="range" min="0" max="100" value="50" aria-label="Burn rate, outer dial" disabled>
             <input id="dial-target" type="range" min="0" max="100" value="0" step="any"
                    aria-label="Percentage to keep at reset, inner dial" disabled>
@@ -241,7 +249,7 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
             <figcaption>Last 24 hours · 15-minute samples</figcaption>
             <canvas id="budget-history" width="600" height="270" tabindex="0"
                     role="img" aria-label="Turns per minute and allowance left over time"></canvas>
-            <div class="history-legend"><span>Turns/min</span><span>Allowance left</span></div>
+            <div class="history-legend"><span>Turns/min</span><span>Allowance left</span><span>Linear baseline</span><span>Dial plan</span></div>
             <output id="budget-history-detail">Loading history…</output>
           </figure>
         </section>
@@ -282,6 +290,52 @@ def _session_page(title: str, content: str) -> web.Response:
   </main>
 </body>
 </html>""", content_type="text/html")
+
+
+def _render_queue(page: dict, error: str = "") -> web.Response:
+    parts = ['<p>Force send overrides TinyRig’s budget hold for one message. Codex still enforces its account limits.</p>']
+    if receipt := page.get("receipt"):
+        state = escape(receipt["state"].capitalize())
+        detail = f' · {escape(receipt["error"])}' if receipt["error"] else ""
+        parts.append(f'<p role="status">Force send for message #{int(receipt["id"])} · {state}{detail}</p>')
+    if error:
+        parts.append(f'<p role="alert">{escape(error)}</p>')
+    for message in page["queued"]:
+        mid = int(message["id"])
+        sender = escape(_sender_name(message["sender"]))
+        recipient = escape(_sender_name(message["recipient"]))
+        preview = escape(shorten(message["body"], width=110, placeholder="…"))
+        status = escape(message["delivery_wait"])
+        parts.append(
+            f'<details class="message queue-entry" id="queued-{mid}">'
+            f'<summary><strong>{sender} → {recipient}</strong> · #{mid}'
+            f'<span class="task-description">{preview}</span><span class="task-reason">{status}</span></summary>'
+            f'<div class="markdown">{MARKDOWN.render(message["body"])}</div>'
+        )
+        if message.get("earlier_id"):
+            parts.append(f'<p>Message #{int(message["earlier_id"])} from this sender goes first.</p>')
+        elif message.get("forced_at") is not None:
+            parts.append('<p role="status">Force send requested.</p>')
+        elif message.get("force_available", True):
+            parts.append(
+                '<form method="post" action="queue">'
+                f'<input type="hidden" name="id" value="{mid}">'
+                '<button type="submit">Force send</button></form>'
+            )
+        parts.append("</details>")
+    if not page["queued"]:
+        parts.append('<p class="empty">The queue is empty.</p>')
+    links = []
+    for key, label in (("previous_offset", "Previous page"), ("next_offset", "Next page")):
+        offset = page.get(key)
+        if offset is not None:
+            links.append(f'<a href="queue?offset={int(offset)}">{label}</a>')
+    if links:
+        parts.append(f'<nav aria-label="Queue pages">{" · ".join(links)}</nav>')
+    response = _session_page("Queued messages", "".join(parts))
+    if error:
+        response.set_status(400)
+    return response
 
 
 def _render_session(view: dict) -> str:
@@ -378,6 +432,93 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
         approved = await dispatch("inbox.objectives", {}, "human")
         return web.Response(text=_render_objectives(approved), content_type="text/html")
 
+    async def queue(request: web.Request) -> web.Response:
+        try:
+            args = {"offset": int(request.query.get("offset", "0"))}
+            if "forced" in request.query:
+                args["receipt"] = int(request.query["forced"])
+            page = await dispatch("inbox.queue", args, "human")
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        return _render_queue(page)
+
+    async def force_queue(request: web.Request) -> web.Response:
+        if not _same_origin(request):
+            raise web.HTTPForbidden(text="Force a delivery from the Inbox queue.")
+        form = await request.post()
+        try:
+            message_id = int(str(form.get("id", "")))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text="Choose a queued message.") from exc
+        try:
+            await dispatch("queue.force", {"id": message_id}, "human")
+        except ValueError as exc:
+            page = await dispatch("inbox.queue", {}, "human")
+            return _render_queue(page, error=str(exc))
+        raise web.HTTPSeeOther(location=f"queue?forced={message_id}")
+
+    async def seat_models(request: web.Request) -> web.Response:
+        seat = request.query.get("seat")
+        args = {} if seat is None else {"seat": seat}
+        saved = ""
+        try:
+            if request.method == "POST":
+                if not _same_origin(request):
+                    raise web.HTTPForbidden(text="Change seat models from the Inbox.")
+                form = await request.post()
+                model, separator, effort = ("|" if "reset" in form else str(form.get("choice", ""))).partition("|")
+                if not separator:
+                    raise ValueError("Choose a model and reasoning level.")
+                settings = await dispatch("seat.models.set", args | {"model": model, "effort": effort}, "human")
+                saved = '<p role="status">Saved for the next turn.</p>'
+            else:
+                settings = await dispatch("seat.models", args, "human")
+        except ValueError as exc:
+            response = _session_page("Models and reasoning", f'<p role="alert">{escape(str(exc))}</p>'
+                                     '<p><a href="seat-models">Back to model settings</a></p>')
+            response.set_status(400)
+            return response
+        catalogue = settings["catalogue"]
+        rows = []
+        for current in settings["seats"]:
+            name = escape(current["name"])
+            model = escape(current["model"] or "Codex default")
+            effort = escape(current["effort"])
+            edit = ""
+            if catalogue:
+                groups = []
+                for key, entry in catalogue.items():
+                    options = []
+                    for level in entry["efforts"]:
+                        chosen = " selected" if (key, level) == (current["model"], current["effort"]) else ""
+                        options.append(f'<option value="{escape(key + "|" + level)}"{chosen}>'
+                                       f'{escape(entry["label"])} · {escape(level)}</option>')
+                    groups.append(f'<optgroup label="{escape(entry["label"])}">{"".join(options)}</optgroup>')
+                edit = f"""
+                  <details>
+                    <summary aria-label="Edit model settings for {name}">Edit</summary>
+                    <form method="post" action="seat-models?seat={name}#seat-{name}">
+                      <label for="model-{name}">Model and reasoning level</label>
+                      <select id="model-{name}" name="choice" required>
+                        <option value="">Choose a model and level</option>{"".join(groups)}
+                      </select>
+                      <button class="send" type="submit">Save</button>
+                      <button type="submit" name="reset" value="1" formnovalidate>Use factory settings</button>
+                    </form>
+                  </details>"""
+            receipt = saved if current["name"] == settings["seat"] else ""
+            rows.append(f'<tr id="seat-{name}"><th scope="row">{name}</th><td>{model}</td>'
+                        f'<td>{effort}</td><td>{edit}{receipt}</td></tr>')
+        status = '<p>The Codex model list is temporarily unavailable.</p>' if not catalogue else ""
+        return _session_page("Models and reasoning", f"""
+          {status}
+          <p>These settings apply when each seat starts its next turn.</p>
+          <div class="markdown"><table>
+            <thead><tr><th>Seat</th><th>Model</th><th>Reasoning</th><th>Settings</th></tr></thead>
+            <tbody>{"".join(rows)}</tbody>
+          </table></div>
+        """)
+
     async def session(request: web.Request) -> web.Response:
         seat = request.query.get("seat")
         if seat is None:
@@ -442,7 +583,7 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
 
     def budget_response(status: dict) -> web.Response:
         public = (
-            "speed_position", "target_remaining_percent", "remaining_percent", "ideal_used_percent",
+            "speed_position", "target_remaining_percent", "remaining_percent", "used_percent", "ideal_used_percent",
             "pacing_elapsed_fraction", "available_now_percent", "reason",
             "resets_at",
         )
@@ -509,6 +650,10 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
     app.router.add_get("/activity", activity)
     app.router.add_get("/task-summary", task_summary)
     app.router.add_get("/objectives", objectives)
+    app.router.add_get("/queue", queue)
+    app.router.add_post("/queue", force_queue)
+    app.router.add_get("/seat-models", seat_models)
+    app.router.add_post("/seat-models", seat_models)
     app.router.add_get("/session", session)
     app.router.add_get("/standing", standing)
     app.router.add_post("/standing", save_standing)

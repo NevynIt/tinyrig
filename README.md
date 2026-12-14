@@ -1,20 +1,24 @@
 # TinyRig
 
-TinyRig runs a small software development team on Codex. Define professions and permissions in a factory, bind them to named seats in a project, and work with the team through an authenticated Inbox or the terminal. The service keeps tasks and messages in SQLite and resumes the native Codex conversations across restarts.
+TinyRig runs a persistent software development team on Codex. A **factory** defines reusable roles and permissions. A **project** binds those roles to named **seats** with responsibilities in one repository. Two seats using the same role can own different directories and keep their own Codex conversations.
+
+Talk to the Strategist through the private browser Inbox or the terminal. When you authorize an objective, the Project Manager assigns tasks with acceptance criteria and reviews the evidence the seats submit. TinyRig keeps the backlog and messages in SQLite and can resume the seats’ Codex conversations after a restart.
 
 ## Try it
 
-On Linux with Python 3.11+, Codex CLI 0.174.0, and a working [Codex sandbox](https://learn.chatgpt.com/docs/sandboxing), run from this checkout.
+Use Linux, Python 3.11 or later, and a working Codex CLI and sandbox. The release checks exercised Codex CLI 0.174.0. See the [host and sandbox prerequisites](docs/operations.md#host-prerequisites).
+
+From the TinyRig checkout, install the CLI and start the Label Line demo.
 
 ```bash
 ./scripts/setup
 ./scripts/demo --login --start
 ```
 
-Open the loopback Inbox address printed by the script. Sign in as `operator` with the Inbox password you chose. Send a question to the Strategist or explicitly authorize an objective from the [Label Line walkthrough](examples/two-modules/README.md).
+Use the executable path printed by setup or add its directory to `PATH`. During demo startup, complete Codex sign-in and choose a nonempty Inbox password. Keep the terminal open, then sign in at the printed loopback address as `operator` using that password.
 
-Once `tinyrig` is on your PATH, run `tinyrig status` from the demo directory or any of its subdirectories. Switch to another configured project and the same command opens that project's instance.
+## Guides and reference
 
-The [operator manual](docs/operations.md) covers your own project, script options, seat prompts, approvals, persistent hosting, recovery, and verification.
-
-The [visual guide](docs/guide/README.md) walks through setup, steering the team, reviewing evidence, and running a check that needs a person.
+1. [Your first TinyRig objective](docs/guide/README.md) walks through asking a question, authorizing a sample change, and checking the result.
+2. [Configure your own project](docs/configuration.md) explains how to reuse the factory, bind seats to your repository, and inspect their permissions.
+3. [Operate a TinyRig service](docs/operations.md) covers private hosting, queue and usage controls, recovery, and optional container and hardware setups.

@@ -70,9 +70,9 @@ def test_authenticated_inbox_exchanges_messages_with_router():
                 }
             if operation in {"budget.status", "budget.dial"}:
                 return {"speed_position": details.get("speed", 50), "reason": "stopped by operator",
-                        "remaining_percent": 57, "resets_at": 2000, "reset_credits": ["private"]}
+                        "remaining_percent": 57, "used_percent": 43, "resets_at": 2000, "reset_credits": ["private"]}
             if operation == "budget.history":
-                return [{"time": 900, "remaining_percent": 57, "turns_per_minute": .2, "resets_at": 2000}]
+                return [{"time": 900, "remaining_percent": 57, "used_percent": 43, "turns_per_minute": .2, "resets_at": 2000}]
             messages.extend(
                 [
                     {"id": 1, "sender": "human", "body": details["body"], "timestamp": 1.0},
@@ -121,6 +121,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             origin = {"Origin": str(client.make_url("/").origin())}
             status = await client.get("/budget", headers=AUTH)
             budget = await status.json()
+            assert budget["used_percent"] == 43
             assert budget["resets_at"] == 2000 and "reset_credits" not in budget
             assert (await client.get("/budget/history")).status == 401
             history = await client.get("/budget/history", headers=AUTH)
@@ -349,5 +350,98 @@ def test_inbox_opens_read_only_paged_codex_sessions():
             archive = await (await client.get("/session?seat=builder&generation=1", headers=AUTH)).text()
             assert "archived" in archive
             assert (await client.post("/session?seat=builder", headers=AUTH)).status == 405
+
+    asyncio.run(verify())
+
+
+def test_operator_can_read_queued_message_and_force_only_from_the_inbox():
+    async def verify():
+        calls = []
+        message = {
+            "id": 42, "sender": "usb_device", "recipient": "builder", "forced_at": None,
+            "body": "Short preview.\n\n**Full details** <script>alert('unsafe')</script>",
+            "delivery_wait": "Budget · Pacing wait", "earlier_id": None,
+        }
+
+        async def dispatch(operation, args, actor):
+            calls.append((operation, args, actor))
+            if operation == "inbox.queue":
+                result = {"queued": [message]}
+                if args.get("receipt") == 42:
+                    result["receipt"] = {"id": 42, "state": "failed", "error": "Provider account limit"}
+                return result
+            assert operation == "queue.force"
+            return {"id": args["id"], "state": "queued"}
+
+        async with TestClient(TestServer(create_inbox("Toy project", PASSWORD, dispatch))) as client:
+            response = await client.get("/queue", headers=AUTH)
+            assert response.status == 200
+            html = await response.text()
+            assert "Usb Device → Builder" in html and "Short preview." in html
+            assert "<strong>Full details</strong>" in html and "<script>alert" not in html
+            assert "Force send" in html
+            assert (await client.get("/queue")).status == 401
+            assert (await client.post("/queue", data={"id": 42}, headers=AUTH)).status == 403
+            origin = {"Origin": str(client.make_url("/").origin())}
+            response = await client.post("/queue", data={"id": 42}, headers=AUTH | origin, allow_redirects=False)
+            assert response.status == 303 and response.headers["Location"] == "queue?forced=42"
+            assert calls[-1] == ("queue.force", {"id": 42}, "human")
+            response = await client.get("/queue?forced=42", headers=AUTH)
+            assert "Failed · Provider account limit" in await response.text()
+
+    asyncio.run(verify())
+
+
+def test_inbox_changes_model_for_next_turn_and_can_restore_defaults(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "example"
+    shutil.copytree(root / "examples/two-modules", repo)
+    project = config.load(root / "factory.toml", repo / "project.toml")
+
+    class ModelRuntime(FakeCodex):
+        async def models(self):
+            return {"test-model": {"label": "Test & model", "efforts": ["low", "medium"], "default": True}}
+
+        async def turn(self, seat, thread, text, *, writable):
+            self.selection = (seat.model, seat.effort)
+            return await super().turn(seat, thread, text, writable=writable)
+
+    async def verify():
+        engine = Engine(project, tmp_path / "project.db", now=lambda: 1000)
+        runtime = ModelRuntime(engine)
+        await engine.open(runtime)
+        try:
+            await engine.dispatch("inbox.send", {"body": "Original settings."})
+            await engine.step()
+            previous = runtime.active["strategist"]
+            async with TestClient(TestServer(create_inbox(project.name, PASSWORD, engine.dispatch))) as client:
+                path = "/seat-models?seat=strategist"
+                assert (await client.get(path)).status == 401
+                page = await client.get("/seat-models", headers=AUTH)
+                body = await page.text()
+                assert "Test &amp; model · medium" in body
+                for seat in project.seats:
+                    assert f'id="seat-{seat}"' in body
+                assert "<th>Model</th><th>Reasoning</th>" in body
+                assert (await client.post(path, data={"choice": "test-model|medium"}, headers=AUTH)).status == 403
+                headers = AUTH | {"Origin": str(client.make_url("/").origin())}
+                assert (await client.post(path, data={"choice": "test-model|invalid"}, headers=headers)).status == 400
+                page = await client.post(path, data={"choice": "test-model|medium"}, headers=headers)
+                assert page.status == 200 and "Saved for the next turn" in await page.text()
+                assert runtime.active["strategist"] is previous
+                await engine.dispatch("inbox.send", {"body": "Next settings."})
+                await runtime.complete("strategist")
+                assert runtime.selection == ("test-model", "medium")
+                assert runtime.active["strategist"].thread == previous.thread
+                saved = Engine(project, tmp_path / "project.db")
+                try:
+                    assert saved.effective_seat("strategist").model == "test-model"
+                finally:
+                    await saved.close()
+                page = await client.post(path, data={"choice": "test-model|medium", "reset": "1"}, headers=headers)
+                assert page.status == 200
+                assert engine.effective_seat("strategist").effort == project.seats["strategist"].effort
+        finally:
+            await engine.close()
 
     asyncio.run(verify())

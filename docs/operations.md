@@ -1,59 +1,119 @@
-# TinyRig operator manual
+# Operate a TinyRig service
 
-## Install and try the example
+For your first run, start with the [demo](../README.md#try-it) and [follow an objective through Inbox](guide/README.md). To bring your own repository, [configure and validate the team](configuration.md#bring-a-project) before starting the service.
 
-Run these scripts from a TinyRig checkout on Linux. Use Python 3.11 or later and Codex CLI 0.174.0, the version exercised by the release tests. On Linux, ensure the distro version of `bwrap` is first on the path used by Codex. Use a host or SSH session with working user and network namespaces for native shell roles. [Codex Linux sandbox prerequisites](https://learn.chatgpt.com/docs/sandboxing#prerequisites)
+- [Host the service privately](#host-the-service-privately) and [select an instance](#select-an-instance).
+- [Review work](#assign-and-verify-work), [use Inbox controls](#inbox-controls), and [manage message queues](#seat-priority-and-message-queues).
+- [Manage usage and recover sessions](#recover-and-manage-resources).
+- [Set up toolchains, devices, or containers](#optional-host-setups) and [verify TinyRig itself](#verify).
 
-| Command | Use |
+## Host prerequisites
+
+Use Linux with Python 3.11 or later and Codex CLI. The release checks exercised Codex CLI 0.174.0. Native shell seats need the distribution's Bubblewrap (`bwrap`) first on Codex's `PATH` and a host or SSH session with working user and network namespaces. [Codex Linux sandbox prerequisites](https://learn.chatgpt.com/docs/sandboxing#prerequisites)
+
+Run `./scripts/setup` from the TinyRig checkout. It installs into an external virtual environment, normally `~/.local/share/tinyrig/venv` or `$XDG_DATA_HOME/tinyrig/venv`. Use the printed CLI path or add the environment's `bin` directory to `PATH`. Set `TINYRIG_VENV` or pass `--venv PATH` consistently to `setup`, `demo`, `service`, and `check` to use a custom path.
+
+For a separate foreground demo, run `./scripts/demo PATH --login --start` with a fresh destination. Omit `--start` to prepare and validate it without launching. For a terminal-only demo, leave the Inbox password blank. If another instance already uses the default port, add `--inbox-port PORT`.
+
+## Host the service privately
+
+From the target project directory, run `/path/to/tinyrig/scripts/service --login --start`. The script prepares a systemd user unit, prints its name and private state directory, and signs Codex in to that instance's home. Use `--login` for first-time sign-in. Set a nonempty Inbox password during the first setup to enable browser access. The script retains existing operator settings on repeat runs. Use `--inbox-port PORT` for a second Inbox and `--name NAME` for a custom unit name.
+
+Use `systemctl --user status NAME` and `journalctl --user -u NAME` if startup fails, and `systemctl --user restart NAME` to reload configuration. Enable systemd user lingering on the development host if work needs to continue after logout. Once the instance has a Codex login, `tinyrig start` can also run it in the foreground. To enable Inbox that way, supply `TINYRIG_INBOX_PASSWORD` in the process environment. [Example systemd unit](../packaging/tinyrig.service)
+
+Keep Inbox on loopback. To reach it remotely, forward the port over SSH or use private Tailscale Serve, for example `tailscale serve --bg http://127.0.0.1:8765`. Sign in as `operator` unless `TINYRIG_INBOX_USERNAME` sets another username in the service environment. [Tailscale Serve documentation](https://tailscale.com/kb/1312/serve)
+
+For API-key mode, prepare the unit first, then run Codex's `login --with-api-key` with `CODEX_HOME` pointing to the instance's `STATE_DIR/codex`. Supply the key through standard input. Start or restart TinyRig after login so it reads the authentication mode from Codex. [Codex authentication](https://learn.chatgpt.com/docs/app-server#authentication-modes)
+
+### Select an instance
+
+Run live commands from the project directory or a subdirectory. TinyRig derives a private state directory from the project configuration path, under `$XDG_STATE_HOME/tinyrig` or `~/.local/state/tinyrig`. `tinyrig validate` reports the configuration and state paths. From elsewhere, or for a custom state directory, use `tinyrig --state-dir PATH COMMAND` or set `TINYRIG_STATE_DIR`. The flag takes precedence. If the control socket is missing, verify the state path and check whether the service is running.
+
+Keep state outside the repository. Stop the service before backing up `project.db` and the private `codex/` home together. The database holds seats, tasks, messages, handovers, and operator settings. The Codex home holds native login and conversation history. The TOML files define the team.
+
+## Assign and verify work
+
+In Inbox, send questions and feedback with the approval box clear. To approve a defined scope, check **Authorize work described in this message**. For terminal-only use, record the scope with `tinyrig objective authorize "Approved scope and success check"`, then route the returned ID with `tinyrig seat send strategist "Approved objective O001"`. Substitute the actual objective ID and configured Inbox seat. For ordinary CLI messages, use `tinyrig seat send SEAT "QUESTION"` and read replies with `tinyrig message list SEAT`.
+
+The Project Manager coordinates assignments and reviews submissions. Use task views to check the recorded acceptance decision after a seat submits evidence.
+
+| Action | Command |
 | --- | --- |
-| `./scripts/setup` | Install or update this checkout in a dedicated external virtual environment |
-| `./scripts/setup --test` | Include automated test dependencies |
-| `./scripts/demo` | Copy and validate the sample in your private data directory |
-| `./scripts/demo --login --start` | Sign in to the sample's native Codex home and start it in the foreground |
-| `./scripts/demo PATH --start` | Use a separate demo checkout with its own runtime state |
-| `scripts/service --login --start` | Configure a persistent user service for the project in your current folder. Run the script by its path from that folder |
+| Check the running team or a seat | `tinyrig status`, `tinyrig seat list`, `tinyrig seat status SEAT` |
+| Inspect objectives, tasks, and evidence | `tinyrig objective list`, `tinyrig task list`, `tinyrig task show TASK` |
+| Read or export task history | `tinyrig task log TASK`, or add `--format csv` |
+| Assign or transfer work | `tinyrig task assign TASK SEAT`. Transfer an assigned or stalled task once the old owner is idle |
+| Hold a task or lift its hold | `tinyrig task pause TASK --reason "REASON"`, `tinyrig task unpause TASK` |
+| Close a failed or superseded task | `tinyrig task close-failed TASK --reason "REASON"`, `tinyrig task obe TASK --reason "REASON"` |
+| Authorize one scoped local commit | `tinyrig task authorize-commit TASK` |
 
-Use `--venv PATH` or `TINYRIG_VENV` to select the same custom environment across scripts. The default executable directory is `~/.local/share/tinyrig/venv/bin` unless `XDG_DATA_HOME` is set. Add it to your terminal PATH or use the printed executable path.
+A task hold blocks new assignment delivery, task starts, and managed writes, and asks the owner to stop at a safe checkpoint. Commands already in flight can finish. Unpausing preserves the assignment and any separate blocker. Closing a task preserves its history and leaves dependencies on that task unsatisfied.
 
-The foreground demo prints its Inbox address and state directory. Use `operator` (or set `TINYRIG_INBOX_USERNAME` in the service environment) and the password supplied at startup. An empty password starts a terminal-only instance. The [Label Line walkthrough](../examples/two-modules/README.md) includes an objective to authorize and the outputs to verify. Inbox displays new messages automatically while the page is visible. Closing the page leaves the team running. Use the persistent user service for work that should continue after the terminal closes.
+Commit authorization binds the assignment to the current branch and HEAD. The assigned seat can commit previously tracked regular files within the approved scope during a started task. TinyRig preserves unrelated staging, refuses staging within the scope, and logs the commit. The operator adds new files and pushes accepted changes. If an interrupted commit leaves an index lock, check the task log and Git state before clearing the lock or authorizing another attempt.
 
-## Bring a project
+Use `tinyrig COMMAND --help` for arguments and options.
 
-1. Copy the [example project](../examples/two-modules/project.toml) into the project root and put the [factory](../factory.toml) beside it. You can also keep both files in `rig/` or `.tinyrig/`. Set `repository = ".."` in those subdirectories to point back to the project root.
-2. Match the factory name and version in both files.
-3. Create and bind the actual directories. Give each writing seat disjoint ownership. Put known shared inputs and their exact paths within the intended seats' read scopes.
-4. From the project folder run `tinyrig validate`. Start through `scripts/service --login --start` for a persistent service, or use `tinyrig start` in the foreground once the instance has a native Codex login.
-5. Check role prompts and permissions with `tinyrig inspect SEAT`. Configure models and narrower seat grants in TOML. Validate and restart after changes. Rotate a seat to update the native tool catalogue on an existing conversation.
+## Inbox controls
 
-TinyRig searches upward from your current directory and stops at the nearest Git root. At each level it checks for `project.toml` at that level, then in `rig/` and `.tinyrig/`. It reads `factory.toml` beside the project file. Use `--project PATH` and `--factory PATH` with validation, startup or inspection when you keep the files elsewhere.
+Open **Seat activity** in the header to see linked tasks, running seats, queued work, budget waits, and stalled tasks.
 
-| Configuration | Contents |
+| Control | What you can do |
 | --- | --- |
-| Both `schema_version` | Set to `1` |
-| Factory `[factory]`, `[common]`, `[fragments]` | Identity and version, shared culture and protocol, named instruction text |
-| Factory `[skills.NAME]` | Description and on-demand instructions |
-| Factory `[templates.NAME]` | Base prompt, parameters, fragments, skills, capabilities, read/write roots, model and allowed overrides, effort and maximum effort, hosted search |
-| Project `[project]` | Name, pinned factory name/version, repository path, project instructions, Inbox seat, Project Manager seat |
-| Project `[paths]`, `[seats.NAME]` | Named repository-relative directories. Each seat selects its template, supplies its required parameters, and may narrow grants and add its own instructions |
-| Both `[watchdog]` | `enabled`, `interval_minutes`. The default interval is 30 minutes |
-| Both `[budget]` | `enabled`, `pacing`, `remaining_at_reset`, `tolerance`, `max_concurrent`, `auto_redeem_reset` |
-| Both `[tasks]` | `max_active_per_seat`, `require_acceptance` |
+| **Tell me more** or **Objectives** | Read task wait reasons or inspect approved scope and task counts |
+| **Queued messages** | Expand a waiting message to read it and request **Force send** |
+| **Tell me more → Deliveries needing attention** | Follow an uncertain delivery or one blocked by Codex to its conversation |
+| **Codex sessions** or a seat name | Read a current or archived Codex conversation while the service runs |
+| **Standing authorizations** | Read or edit decisions that apply within approved objectives |
+| **Models and reasoning → Edit** | Choose a model and reasoning level offered by Codex. The saved override applies on the next turn, keeps the conversation, and survives a restart. **Use factory settings** restores the TOML defaults for the seat |
+| **Dictate message** or **Read aloud** | Dictate into the draft on browsers with speech recognition in a secure context. Review the draft before sending. Read a message aloud on browsers with speech synthesis |
 
-Use `${name}` in templates for a path binding or required seat parameter. Capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, `bench`, and `environment_setup`. Keep `require_acceptance = true` and `auto_redeem_reset = false`.
+Open the allowance ring to adjust the outer pacing dial and the inner reset target. Inbox previews changes and saves them after 10 seconds without another adjustment. **Stop** holds normal admission while active turns finish. **Use now** lets work use the headroom above the target as slots free up. **Set linear pacing** returns the outer dial to its midpoint. For an immediate discretionary hold, use `tinyrig budget pause`.
 
-The stock Architect can browse and read project files wherever they are kept, including firmware and hardware docs. `read = ["."]` grants this coverage through the text tools on seats without a native shell. Protected paths, the active factory and project files, and symlinks are excluded. The Architect writes within the configured interface directory. Projects can narrow the read grant in the seat definition.
+The next reset appears in the browser's local time. The 24-hour chart shows turns started per minute and allowance remaining in 15-minute buckets. **Linear baseline** shows an even drawdown to zero over the allowance window. **Dial plan** previews the current pacing and reserve settings. Resets and missing samples break the measured allowance line.
 
-The stock factory provides Strategist, Project Manager, Architect, Researcher, Documentation, Implementer, Testing, Builder and Integrator. A project can also declare these optional seats.
+The Strategist has a [built-in operator quick reference](../tinyrig/operator-guide.md) and can explain these controls from Inbox.
 
-| Template | Judgment | Project binding |
-| --- | --- | --- |
-| `ux` | Usability and recovery across software and physical controls | `ux_path` for UX work |
-| `reviewer` | Independent judgment on a scoped claim or change | The standard interface, module, integration, documentation and test paths |
-| `hardware_evidence` | What operator-run bench checks actually establish | `evidence_path` for bench records |
-| `hardware_testing` | Run and verify tests on real devices | `bench_path` for procedures and test scripts, `evidence_path` for output, and `build` for candidate artifacts |
-| `environment` | Prepare shared user-space tools and verify them for consumers | `documentation` for setup requirements and `network_domains` for download hosts |
+### Standing authorizations and harness updates
 
-Use separate writable directories for seats that own different work. Documentation can request a concept illustration from an operator with image tools and verify the returned asset before publishing it.
+Standing authorizations live in a 2 KiB file in project state. The operator and Strategist can update it. The Strategist checks it before asking for decisions and sends an Inbox note after an update. Use `tinyrig standing show` or `tinyrig standing set "DECISIONS"` from the host. To send a harness update labelled **Maintenance**, use `tinyrig maintenance send "UPDATE"`. `tinyrig maintenance list` shows the archive.
+
+## Seat priority and message queues
+
+The Strategist, Project Manager, and operator can inspect all seat queues. The Project Manager and operator can promote or cancel waiting messages and interrupt a turn to prioritize urgent work. Force send is an operator action.
+
+| Action | Command |
+| --- | --- |
+| Inspect a seat's active delivery, held messages, and upcoming queue | `tinyrig queue list SEAT`. Use `--limit` and `--offset` to page through waiting messages |
+| Promote messages in the listed order | `tinyrig queue reorder 42 17` |
+| Force a waiting delivery | `tinyrig queue force 42` |
+| Cancel a waiting message and keep the reason in history | `tinyrig queue cancel 42 --reason "Superseded by message 43"` |
+| Promote a message and interrupt the recipient's active turn | `tinyrig queue interrupt 42` |
+
+When normal admission is open, eligible operator messages to the Strategist and Strategist messages to the Project Manager come first. Forced messages come next, then manual promotions. If `prefer_warm_seats` is enabled, seats that finished a turn in their current conversation within the last 45 minutes get preference before seat priority is applied. Default seat priorities are 30 for the Inbox seat, 20 for Architect, 10 for the Project Manager, and 0 for other seats. Override them with `priority` in `[seats.NAME]`. Pending messages from the same sender to the same recipient keep their order, and promotion also moves earlier messages on that route forward. The initial Codex session check can briefly reserve a slot while other slots take work.
+
+**Force send** can bypass TinyRig's budget hold for one message. The recipient still needs a free turn under the configured concurrency ceiling, any earlier queued message from the same sender goes first, and Codex can reject the turn at its account limit. Check the Inbox queue for the force-send receipt.
+
+When budget admits new discretionary turns, `queue interrupt` can interrupt the recipient. If the recipient is idle and all turn slots are in use, use `tinyrig queue interrupt 42 --seat SEAT` to name an active seat. TinyRig keeps the interrupted delivery receipt and schedules the promoted message through the normal queue and budget rules.
+
+## Recover and manage resources
+
+### Allowance and pacing
+
+`tinyrig budget status` explains the current admission decision. With ChatGPT sign-in and the budget enabled, the reset target is the percentage to keep in the longest allowance window. The configuration supplies the initial target. Change it in Inbox or with `tinyrig budget target PERCENT`. When allowance figures are available and pacing is active, TinyRig holds ordinary deliveries if **Plan** is at or below **Used**. A positive reset target also requires fresh allowance figures. The dynamic cap is one turn plus another for each two percentage points of available headroom, up to the configured cap. Status reports these as `max_concurrent` and `configured_max_concurrent`. Running turns finish when the cap falls.
+
+Use `tinyrig budget pause` to hold discretionary work in either authentication mode. Some traffic, including operator messages and task results, can still proceed when admission is otherwise open. `tinyrig budget resume --override` uses available headroom without the pacing curve. The operator's reset target and provider account limits still apply with ChatGPT sign-in. Run `tinyrig budget resume` to restore default linear pacing. API-key sessions skip ChatGPT allowance pacing and use the configured concurrency cap. Legacy TOML `minimum_remaining` and `tolerance` are ignored.
+
+### Sessions and delivery
+
+- **Check a waiting or failed delivery.** Read `tinyrig message list SEAT` and `tinyrig context session SEAT`. Add `--generation NUMBER` for an earlier conversation. If a completion notification is missing, TinyRig checks the saved native turn. Unknown outcomes stay uncertain. Check for prior effects before using `tinyrig message retry ID` on a failed or uncertain regular message. Provider-blocked deliveries stay in history. TinyRig notifies the sender and can start a fresh conversation for later work.
+- **Recover a seat.** TinyRig checks or reloads saved threads when work is eligible. A confirmed missing thread gets a new generation. A thread still running holds delivery to that seat. If the model is at capacity, TinyRig waits 30 seconds before checking the seat again and keeps the original delivery receipt. Other seats can continue. If App Server stops responding, TinyRig reconnects and uses the saved threads. Use `tinyrig seat stop SEAT` or `tinyrig seat resume SEAT` to control a seat directly.
+- **Refresh instructions.** Restart at a quiet boundary after changing the TOML. Check the running layers with `tinyrig prompt SEAT`. To load a saved conversation immediately, use `tinyrig seat resume SEAT` and check for `thread_binding` set to `bound`. Resume activates the seat and keeps its thread and generation.
+- **Inspect context or request a fresh thread.** Run `tinyrig context status` for occupancy. Codex handles native compaction within the same thread. With API-key login, TinyRig sets Codex's auto-compaction trigger to 180,000 tokens. Use `tinyrig context rotate SEAT` to request a fresh thread at a safe assignment boundary, or add `--checkpoint` at an agreed stalled checkpoint. The successor receives a short handover and the seat keeps its messages. `tinyrig context history SEAT` shows generations and handovers. Legacy `[context]` thresholds are ignored. Reissue a rotation if an upgrade marked it as a legacy pending request. [Codex compaction setting](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)
+- **Check dormant tasks.** `tinyrig watchdog status` shows the interval and last reminder. Outstanding tasks can prompt the Project Manager to check a dormant owner. A team with nothing actionable stays idle.
+
+For native terminal history, stop the service and use an empty directory outside your checkouts under the service account. Set `STATE_DIR` and `THREAD_ID` for the instance and run `CODEX_HOME="$STATE_DIR/codex" codex resume "$THREAD_ID" --cd "$PWD" -a never`. Inspect the history without submitting a turn, close the client, then restart the service. This was exercised with the native terminal client. Direct desktop attachment remains unverified. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
+
+## Optional host setups
 
 ### Set up shared development tools
 
@@ -78,7 +138,7 @@ argv = ["/usr/bin/openocd", "-c", "gdb_port disabled", "-c", "tcl_port disabled"
 timeout = 20
 ```
 
-The seat discovers registered commands and invokes them by name on a started task it owns. The service uses the fixed argument list and its existing device permissions. Each run returns the exit status and up to 32 KiB of output, and adds a receipt to the task history. Add `task = "T004"` to bind a command to a particular task. For reset, programming and recovery, use trusted commands or scripts outside the project that check the fixture and target before acting. Choose a stable artifact path for a programming command and keep scripts and debugger configurations out of seat-writable directories. Keep the fixture's allowed operations and evidence in the bench instructions.
+The seat discovers registered commands and invokes them by name on a started task it owns. The service runs the fixed argument list from the state directory using its existing device permissions. Use an absolute executable outside the repository. Each run returns the exit status and up to 32 KiB of output, and adds a receipt to the task history. Add `task = "T004"` to bind a command to a particular task. For reset, programming and recovery, use trusted commands or scripts outside the project that check the fixture and target before acting. Choose a stable artifact path for a programming command and keep scripts and debugger configurations out of seat-writable directories. Keep the fixture's allowed operations and evidence in the bench instructions.
 
 When a command takes an input file, put `{shared_file}` where its file path belongs in `argv`. The seat passes a path such as `builder/candidate.elf` relative to the project share in the `shared_file` field. TinyRig opens that file and supplies a Linux file-descriptor path to the command. The file stays in the producer's shared folder. For example, a command to count bytes uses `argv = ["/usr/bin/wc", "-c", "{shared_file}"]`.
 
@@ -135,90 +195,10 @@ Set `trace = true` on a hotplug USB port and add `tcpdump` to the factory packag
 
 Run `tinyrig container start --manage-packages` under a host user service to let Environment manage system packages. A started Environment assignment can replace the managed list of Debian package names. TinyRig builds from the prepared base using its existing package sources, holds new turns while active work finishes, and restarts the factory with the same project and state. Environment receives the result and can read installed Debian versions in its package status tool before verifying the tools. The operator's base packages stay in `container.toml`.
 
-### Inspect every prompt layer
-
-`tinyrig inspect SEAT` returns the assembled replacement base prompt and each ordered layer with its source. Add `--factory PATH --project PATH` to compile the same information offline. Role prompt, factory culture and protocol, selected fragments, project instructions, seat instructions, logical identity and file boundaries, and TinyRig's routing protocol are shown separately. Selected skills have their own instructions and load on demand. The native tool list, sandbox, model and effort are independent controls. Incoming messages, approved task details, and a structured handover, when applicable, are added at runtime.
-
-`tinyrig prompt SEAT` shows the replacement instructions in reading order with each source labelled. Omit the seat to see all seats. Use `--format raw` with one seat for the exact text sent as Codex's base instructions, or `--format json` for the text and provenance together. In a configured folder, `prompt` and `inspect` can read the local files before the service starts. Pass `--factory PATH --project PATH` to explicitly inspect a saved configuration. Codex applies its own runtime context and platform instructions separately.
-
-In `tinyrig inspect SEAT`, `tools` lists the TinyRig operations registered with Codex. The `permissions` section shows whether the seat also has native shell execution or hosted search. `prompt` displays TinyRig's instructions and their sources. Codex supplies the tool schemas and sandbox context at runtime.
-
-Use the template's `base_prompt` to describe the judgment the profession owns. Keep project facts and local responsibilities in `project.toml`. Put the particular behavior, commands, and evidence needed for acceptance in the assignment or its check script. When a handoff crosses a seat boundary, put the result and the reason it matters in the message itself.
-
-Every seat has a folder at `shared/SEAT` in the project state directory outside Git. Seats can read one another’s shared files and manage their own folders. Use `$TINYRIG_SHARED/SEAT` from the shell or the shared file tools from any seat. Put the file there, send its path with the handoff, and clean it up when the team no longer needs it. Keep unfinished work in private scratch. The team handles routine tool use and file transfers. The operator handles scope approvals, decisions, and actions that require their physical or administrative access.
-
-The same factory can serve a different project by changing the bindings and specialization in its project TOML. Edited configurations apply on restart. The server checks current permissions for every operation, including calls from an older generation's tool catalogue.
-
-### Standing authorizations and harness updates
-
-Open **Standing authorizations** in the Inbox activity menu to view or edit decisions that apply across tasks. The file is capped at 2 KiB and lives in project state outside Git. Use `tinyrig standing show` or `tinyrig standing set "…"` from the host. The Strategist maintains the list in its own words and sends an Inbox note after each update. It checks the current file before bringing you a decision. A standing authorization applies within approved objectives.
-
-The team handles harness limitations through its own coordination. The Strategist brings operator decisions to Inbox. From the host, use `tinyrig maintenance send "…"` to send a harness update labelled **Maintenance**. The operator’s messages appear as **You**. Older reports are available with `tinyrig maintenance list`.
-
-## Assign and verify work
-
-The Project Manager or operator can mark a task overtaken by events with the task tool or `tinyrig task obe TASK --reason "reason"`. The task leaves the active backlog and keeps its history. Dependencies still require their own completed work. Seats can recover the full approved scope from the objective list after finishing a narrower task.
-
-The Project Manager or operator can run `tinyrig task close-failed TASK --reason "…"` to close an unsuccessful attempt and release its seat. The task retains its original owner, most recent submitted evidence, and decision history. Dependencies on the failed task stay unsatisfied.
-
-Use `tinyrig task pause TASK --reason "…"` and `tinyrig task unpause TASK` to record a hold on one task. The PM can also use those tools from its seat. TinyRig holds new assignment delivery, blocks task starts and managed writes, and tells the owner to stop at a safe checkpoint. Commands already in flight can finish. Lifting a hold preserves the assignment and any separate blocker. Task views and task-linked messages show the current hold.
-
-The PM coordinates assignments and acceptance. Execution tasks go to other seats. The watchdog gives the PM open-task wait reasons, task holds, seat activity, and the current standing authorizations. When the PM is unavailable, the Strategist gets a status summary so it can keep the operator informed.
-
-Send a question through Inbox for discussion. Check **Authorize work described in this message** when the wording is ready to turn into a project objective. The service records the approval, and the Strategist routes the objective ID to the Project Manager. The Project Manager breaks it into dependent tasks, assigns each owner, and accepts verified submissions. A finished Codex turn does not complete its task.
-
-The dots across the Inbox header show active seats. Click the dots or the line to see names, linked tasks, queued work, budget waits, and stalled tasks. Click the allowance ring to open both dials. The outer dial adjusts pacing. **Stop** holds every new turn while active turns finish. **Use now** opens the available headroom above the reset target as soon as the scheduler has a free slot. The inner dial sets the percentage to keep at reset, measured backward from the end of the range. Account limits apply in every position. Changes are saved when you release a dial or adjust it with the keyboard.
-
-Below the dials, the next allowance reset is shown in your browser’s local time. The chart shows the last 24 hours in 15-minute buckets, with turns started per minute and the percentage left in the same allowance window as the dial. Resets and missing allowance samples break the allowance line. History begins when the updated service starts collecting it.
-
-Inbox follows your device’s light or dark appearance. Use the moon or sun in the header to change it. Your browser remembers the choice.
-
-Open the activity details and select **Tell me more** to see which tasks have a running turn, task holds, and why messages are waiting. Select **Objectives** for the approved scope and task counts. **Deliveries needing attention** links uncertain and blocked messages to the relevant conversation generation. Open **Codex sessions** or click a seat name to read its current or archived session. The session view shows conversation messages and tool status and leaves the seat running through TinyRig.
-
-You can ask the Strategist how to use Inbox or the CLI. Its [built-in quick reference](../tinyrig/operator-guide.md) is available even when the project repository contains only project-specific documentation.
-
-| Action | Command |
-| --- | --- |
-| Show seats and current activity | `tinyrig status` |
-| Record a CLI approval | `tinyrig objective authorize "Approved scope"`, then send its ID with `tinyrig seat send strategist "Approved objective O001"` |
-| Inspect dependency, owner and evidence | `tinyrig task list` and `tinyrig task show T001` |
-| Assign or transfer a task | `tinyrig task assign T001 SEAT`. The Project Manager can use the same operation to transfer an assigned or stalled task once the old owner is idle |
-| Export recorded task events | `tinyrig task log` or `tinyrig task log T001 --format csv` |
-| Grant a local integration commit | `tinyrig task authorize-commit T001` |
-| Read a seat’s Codex session | `tinyrig context session SEAT` or `tinyrig context session SEAT --generation NUMBER` |
-| Check delivery and retry | `tinyrig message list SEAT` and `tinyrig message retry ID` after reviewing the prior attempt |
-| Pause or resume delivery to a seat | `tinyrig seat stop SEAT` or `tinyrig seat resume SEAT` |
-
-Run live commands from the project folder or any of its subdirectories. TinyRig keeps one default private state directory per project configuration path under `$XDG_STATE_HOME/tinyrig`, or `~/.local/state/tinyrig` when unset. `tinyrig validate` prints the selected configuration and state paths. To talk to a service from elsewhere, or to use an existing service started with a custom or older state path, pass `tinyrig --state-dir PATH` or set `TINYRIG_STATE_DIR`. The command-line flag takes precedence. Commands emit JSON. Use `tinyrig COMMAND --help` for inputs.
-
-Local commit authorization binds one scoped, assigned task to the current branch and HEAD. The assigned seat can commit previously tracked regular files under that scope while the task is started. TinyRig keeps unrelated staging, refuses staging inside the approved scope, and records the commit in task history. The operator adds new files and pushes accepted changes. If an interrupted commit leaves an index lock, check the logged commit and inspect Git state before clearing the lock or granting another attempt.
-
-Scoped text writes require a started assignment and remain within its write scope. The native shell uses a named Codex sandbox with network off unless the Environment seat has configured download hosts. Its writable profile is selected when an authorized assignment covers its whole writable scope. For a narrower assignment, use the scoped text tool for edits and the read-only shell for verification. A separate hosted search grant can apply to the Researcher.
-
-## Host the service privately
-
-`scripts/service` prepares a per-project user unit and retains existing operator settings. It prints the state directory and unit name. Give each browser Inbox its own port with `--inbox-port PORT`. Use `--name NAME` for a custom unit name and `--login` for first-time native login. `--start` enables and starts the named unit. Use `systemctl --user status NAME` or `journalctl --user -u NAME` to diagnose startup. Enable systemd user lingering on the development host if the service should stay up after logout. A [plain unit example](../packaging/tinyrig.service) is also available.
-
-Keep the Inbox on loopback. For access from a phone or another computer on your private network, forward the port through SSH or run `tailscale serve --bg http://127.0.0.1:8765` on the host. Open its private HTTPS URL and sign in as `operator`. [Tailscale Serve documentation](https://tailscale.com/kb/1312/serve)
-
-Use a private state directory outside the project repository. Back up the project database and native Codex home together. The database holds seats, tasks, messages, handovers, and settings. The native home holds login and conversation history. The TOML files remain authoritative for definitions.
-
-For API-key mode, use Codex's `login --with-api-key` with `CODEX_HOME` pointing to the instance's `STATE_DIR/codex`. Prepare the instance with the service script first. Supply the key through standard input and start or restart the service after login. TinyRig reads the authentication mode from Codex at startup. [Codex authentication](https://learn.chatgpt.com/docs/app-server#authentication-modes)
-
-## Recover and manage resources
-
-- **Watchdog.** `tinyrig watchdog status` shows the interval and last reminder. Outstanding tasks can prompt the Project Manager to check a dormant owner. A quiet team with nothing actionable stays idle.
-- **Budget.** `tinyrig budget status` reports allowance, window reset, pace, and the target set in Inbox or with `tinyrig budget target PERCENT`. For ChatGPT sign-in, that target holds new turns at the reserve in the longest allowance window. The optional `remaining_at_reset` setting supplies the initial target before the operator sets one. Older `minimum_remaining` settings are ignored. `budget resume --override` bypasses pacing while preserving the operator's target and provider account limits. API-key sessions use the configured concurrency cap and skip ChatGPT allowance pacing. `budget pause` holds discretionary work in either mode.
-- **Context.** Seats keep the same native thread through assignments and compaction. With ChatGPT sign-in, Codex chooses when to compact. With API-key login, TinyRig sets Codex's native auto-compaction trigger to 180,000 tokens on start and resume. This is a compaction trigger. An individual request can exceed it. `tinyrig context status` shows occupancy for visibility. Legacy `[context]` thresholds are accepted and ignored. [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)
-- **Fresh thread.** Use `tinyrig context rotate SEAT` for a deliberate reset at the next safe assignment boundary. At an agreed stalled checkpoint use `--checkpoint`. The new thread receives a short handover and messages stay with the seat. `context history SEAT` shows generations and the handover. On upgrade, pending rotations from the old policy that could have been automatic are marked failed. Reissue a request you still want.
-- **Recovery.** TinyRig owns the App Server connection and each seat's thread binding. When an eligible message needs a session, TinyRig checks the existing thread and reloads it if needed. A confirmed missing thread gets a new generation. A thread still running a turn holds delivery to that seat. Checks are paced and run separately so other seats can keep working. If App Server itself stops answering, TinyRig reconnects to a new process and uses the same saved threads.
-- **Turn outcomes.** A completed, failed, or interrupted turn updates the delivery receipt. When the completion notification is missing, TinyRig checks the saved native turn for a terminal receipt. A delivery whose outcome remains unknown stays uncertain. The seat can take other work once Codex reports it is ready. A provider block applies to the original delivery and may require a fresh Codex session. TinyRig keeps the failed receipt and tells its sending seat. Peer questions, notes, and new submissions use normal delivery. The operator and Project Manager own task holds, assignment, and review. Explicit seat stops, task holds, and budget admission continue to apply.
-- **Native history.** Stop the service. In an empty directory outside your checkouts, run `CODEX_HOME=STATE_DIR/codex codex resume THREAD_ID --cd "$PWD" -a never` over SSH under the service account. Inspect the history without submitting a turn, close the client, then restart TinyRig. This workflow was verified with the native terminal client. Direct desktop attachment to the private managed App Server remains unverified. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
-
 ## Verify
 
-Use `./scripts/setup --test` once. `./scripts/check` runs the deterministic suite and example tests. From a host with distro `bwrap`, `./scripts/check --native` also drives the actual App Server, checks the model request and named profiles, and tests native shell file and network boundaries with a local test provider.
+From the TinyRig checkout, run `./scripts/setup --test` once and then `./scripts/check`. This runs the deterministic TinyRig suite and Label Line baseline tests. On a host with distro `bwrap`, add `--native` to exercise the actual App Server and native shell boundaries with a local test provider.
 
-For an authenticated smoke, add `--live-auth PATH/TO/auth.json --minimum-remaining 52` to the check command. It uses a disposable repo and copies the native login temporarily into a private Codex home. Use the Label Line objective for a longer native acceptance run. Check host and bench firmware results separately on embedded projects.
+For an authenticated smoke, add `--live-auth PATH/TO/auth.json --minimum-remaining 52` to the check command. It runs in a disposable repository and temporarily copies the native login into a private Codex home. Use the [Label Line objective](../examples/two-modules/README.md#compact-mode-exercise) for a longer native run. On embedded projects, record host test results and observations from real hardware.
 
-[Acceptance evidence](acceptance.md)
+[Historical release acceptance and trials](acceptance.md)

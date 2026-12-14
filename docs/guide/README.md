@@ -1,63 +1,33 @@
-# TinyRig: an operator's first run
+# Your first TinyRig objective
 
-Start with [your existing project](#bring-an-existing-project) or [a fresh working copy](#start-a-new-project). Then [steer the team](#ask-steer-and-authorize), [manage effort and usage](#manage-effort-and-usage), [review the result](#review-tests-and-docs), or [run a check only you can perform](#run-a-human-operated-check).
+Start the demo from the [TinyRig quick start](../../README.md#try-it). This guide follows a change to Label Line, the demo project, from the first Inbox question to accepted work. If you already have a repository in mind, [configure it with the shipped factory](../configuration.md#bring-a-project).
 
-## Before you start
+## Ask the Strategist
 
-In the TinyRig checkout on Linux, run `./scripts/setup`. Use the printed executable path or add its directory to PATH. The release exercised Python 3.11+ and Codex CLI 0.174.0; see [host and sandbox prerequisites](../operations.md#install-and-try-the-example), including distro `bwrap` and working namespaces for native shell seats. If setup fails, fix the reported dependency before configuring a team.
+Open the printed Inbox address. Leave **Authorize work described in this message** clear and ask, “What would you verify before changing the Label Line command?” Use the reply to clarify what should change, which behavior to preserve, and how you’ll check the result.
 
-Run TinyRig commands from your project directory or a subdirectory. TinyRig selects that project's private runtime state. A missing control socket usually means the service isn't running. To reach a service outside its project, or one started with an older or custom state path, use `tinyrig --state-dir PATH` with the runtime state directory printed by the instance. Keep state, login material, and Inbox credentials out of the repo.
+Inbox updates while it’s visible. Use **Refresh** to check immediately. If you’re still waiting, open **Seat activity** using the dots in the header to see active seats and wait counts. From the working copy printed by the demo, `tinyrig status` shows the running team and `tinyrig message list strategist` shows recent messages for that seat.
 
-## Bring an existing project
+## Authorize the change
 
-1. Put the [example project TOML](../../examples/two-modules/project.toml) and the [factory](../../factory.toml) in the project root. Adapt Label Line's grants for your code. Set `project.repository` to the intended repo (relative paths are resolved from the TOML location). Match the factory name and version, bind the actual directories, give writers disjoint ownership, and put required shared inputs in the appropriate read scopes. Replace the sample's project instructions and module seats with your own checks and responsibilities.
-2. From your project, run `tinyrig validate`. Expect JSON naming the intended repository, factory version, seats, and private state directory. Fix any reported binding or version error. If validation points at the wrong repo, stop before launch. Use `tinyrig inspect SEAT` (replace `SEAT`) to verify resolved permissions and prompt layers.
-3. For a persistent team, run `/path/to/tinyrig/scripts/service --login --start` from your project, using the path to the TinyRig checkout. Choose a nonempty Inbox password at first setup for browser use. Expect a user unit and private state directory. Run `tinyrig status` to confirm the project and seat activity. For startup failures use `systemctl --user status NAME` and `journalctl --user -u NAME` with the printed unit name. Give a second browser Inbox its own loopback port. See [private hosting and restart](../operations.md#host-the-service-privately).
+![Discussion goes to the Strategist for a reply. Explicit approval creates an objective that proceeds through assignment, submitted evidence, and a manager decision.](assets/approval-flow.svg)
 
-## Start a new project
+Send the [compact-mode objective](../../examples/two-modules/README.md#compact-mode-exercise) with **Authorize work described in this message** checked. Look for **You** and **Approved work O…** in the history. The `O…` ID identifies the recorded scope. The Strategist carries that ID to the Project Manager, who creates and assigns the tasks.
 
-For a working example, run `./scripts/demo "$NEW_DIR" --login --start` with `NEW_DIR` set to a fresh destination outside TinyRig. Expect a writable Label Line project and a printed state location. Enter a nonempty password at the prompt for browser use; only then (or with a password already configured in the environment) will the demo print an Inbox address. This is a foreground instance; keep the terminal running. If setup or login fails, address the script's reported error before opening Inbox. Don't reuse state from another project or stop a working instance merely to resolve a port conflict; pass `--inbox-port PORT` with an unused port. If the printed URL refuses connections, check foreground startup errors and `tinyrig status` against the printed state directory; the URL can print before the daemon starts.
+If the send outcome is unclear, refresh and check the same scope in Inbox history or `tinyrig objective list` before sending it again. If the approval is present, follow it under **Seat activity → Objectives** or ask the Strategist where it’s waiting. Closing Inbox leaves the service running. [Terminal-only approval and task commands](../operations.md#assign-and-verify-work)
 
-For a **blank** project, create your own repository and initial directories, then use the [configuration steps above](#bring-an-existing-project) with only the seats and bindings you need. TinyRig's demo copies an example; it is not a blank-project generator. As a first objective, name one small deliverable, its owner scope and a check the team can run. For Label Line, the [ready-to-authorize compact-mode objective](../../examples/two-modules/README.md) gives you a known result to compare against.
+## Review the result
 
-## Ask, steer, and authorize
+1. Open **Seat activity → Tell me more** or run `tinyrig task list` to follow the work. Once a seat submits evidence, use `tinyrig task show TASK_ID` with the actual ID to see the owner, dependencies, submission, and any Project Manager decision.
+2. Read the evidence for the candidate, commands, results, and any checks still pending. In the demo directory, run the [compact-mode checks](../../examples/two-modules/README.md#check-the-result) and look at the updated usage notes. The Project Manager records acceptance or sends the task back for rework.
+3. If a check differs from the submission, send the Strategist the task ID, candidate, command or procedure, expected result, and what you observed. Leave the approval box clear when reporting evidence. Use `tinyrig task log TASK_ID` to trace the resulting decision.
 
-![Two routes: ask for a reply without approval, or authorize an objective whose tasks proceed through assignment, evidence and a manager decision.](assets/approval-flow.svg)
+## When a check needs you
 
-*Illustrative process diagram by the TinyRig documentation team, not an Inbox screenshot. The routes distinguish discussion from permission to change the project; approval is also distinct from accepting a tested result.*
+Ask for the task ID, exact candidate, setup, procedure, and pass condition. For example, a device test might require an indicator to return to its starting state when exiting a test mode. With the team’s device-specific procedure, record the indicator before, during, and after the test. A supported starting state that differs from the temporary state makes a failed restore visible.
 
-1. Open the instance's private Inbox (by default on host loopback port 8765) and sign in as `operator` unless configured otherwise. Ask, “What would you verify before changing the command?” Leave **Authorize work described in this message** unchecked and click **Send**. The Strategist's reply appears automatically while Inbox is visible. If there is no Inbox address, check for terminal-only startup. If there's an address but no reply, use **Refresh** and check `tinyrig status` and `tinyrig message list strategist` (substitute your configured Inbox seat).
-2. Steer with a decision and its reason: “Keep existing output unchanged; add the new format only behind the flag. Show me the default and the new mode.” If you're still discussing, leave approval unchecked. When ready, send a self-contained scope and its success check with **Authorize work described in this message** checked. Look for **You** / **Approved work O…** in history to confirm approval. Task acceptance comes later. If Send's outcome is unclear, check Inbox history, `tinyrig objective list`, and `tinyrig message list strategist` on the same instance before resending. Use `tinyrig task list` to see planned work. If approval exists but tasks don't, ask where routing stopped rather than authorizing it again. In terminal-only mode, run `tinyrig objective authorize 'Approved scope and success check'`. Copy the returned ID, then run `tinyrig seat send strategist 'Approved objective O…'`, replacing `O…` and using your configured Inbox seat. Recording the ID does not route it.
-3. To explore what happened beyond Inbox, run `tinyrig task show TASK_ID` and `tinyrig task log TASK_ID` using an actual task ID. Compare dependencies, owner, evidence and decision. Closing the browser does not cancel server work. If delivery is failed or uncertain, check prior effects and active work before considering `tinyrig message retry MESSAGE_ID`. Internal peer messages aren't the Inbox transcript. See [assignment and terminal-only approval](../operations.md#assign-and-verify-work).
+![Example indicator check. Expected off, on, off. Observed off, on, on.](assets/indicator-check.svg)
 
-## Manage effort and usage
+Report which steps you could perform, what you observed, and any recovery you performed. Mark the check blocked if the candidate, device, or procedure is missing. Ask the Strategist to link the report to the task, then check the submission and decision with `tinyrig task show TASK_ID`.
 
-| What you want to control | What to do and observe | If it doesn't match |
-| --- | --- | --- |
-| Reasoning effort for one seat | Set `effort` in that seat's project TOML table within the template's `max_effort`. Validate, restart the instance, and inspect the seat to confirm the effective value. | Fix a rejected value or check that the running service uses the edited files. Effort is not a token cap. |
-| New work and account allowance | Run `tinyrig budget status`. With ChatGPT sign-in, read allowance, reset, pace and reserve. API-key sessions use concurrency limits instead of ChatGPT allowance pacing. Use `tinyrig budget pause` to hold discretionary work and `tinyrig budget resume` to release that pause; check status after each. | Pause is not cancellation. If new turns stay held, check reserve, missing allowance data and concurrency before intervening. Even a pacing override cannot bypass the minimum-remaining guard. |
-| Context carried by a seat | Read `tinyrig context status`. If continuity would benefit from a fresh thread, request `tinyrig context rotate SEAT` and check `tinyrig context history SEAT` after the eligible boundary. | A request can wait for a safe boundary. Don't confuse context occupancy with spend or assume crossing a threshold automatically rotates the seat. |
-
-For admission guards, stalled checkpoints and native compaction, see the [resource controls](../operations.md#recover-and-manage-resources).
-
-## Review tests and docs
-
-1. Read the actual task submission with `tinyrig task show TASK_ID`. Look for the candidate checked, commands or procedure, results, what was skipped, and the changed docs. Follow the docs from a user's starting point. A submitted result is evidence for review; a finished turn is not acceptance.
-2. In your Label Line working copy, follow [the sample’s accepted-output commands](../../examples/two-modules/README.md#label-line-demo): compare default, compact and blank output and run `python3 -B -m unittest discover -s tests`. If an output differs or a command fails, record the command, working directory relative to the project, candidate and mismatch. Send that to the Strategist with the task ID; ask the team to resolve the gap before treating the behavior as verified.
-3. To verify **TinyRig itself**, use `./scripts/setup --test` then `./scripts/check` in the TinyRig checkout. A passing deterministic suite is not a live-account or hardware check. See [native and authenticated options](../operations.md#verify) and [previous acceptance evidence](../acceptance.md) for what was actually exercised and which policies have changed.
-
-## Run a human-operated check
-
-**Illustrative hardware example only:** a team's candidate firmware should restore an indicator to its pre-test state after a temporary indicator test. No board, controls, or firmware behavior is verified here. Use the team's board-specific setup, procedures and safety instructions; do not infer a button, pin or command from this example.
-
-1. Ask the Strategist for a task-linked check: exact candidate, supported device and setup, how to set and read the initial state, how to start and exit the test, and expected results. If any of these are missing or the board does not match, report **blocked** rather than guessing.
-2. With the approved procedure, set and record a distinctive supported starting state different from the temporary test state (for example, **off** initially and **on** during the test). Observe it before the test, during it, and again after exit. The expected sequence in this example is **off → on → off**. If the device stops responding or can't be safely restored, stop and follow the team's recovery procedure. Record what you could actually see; don't report an unobserved step as a pass.
-   ![Expected off, on, off versus observed off, on, on. The discrepancy is at exit.](assets/indicator-check.svg)
-
-   *Illustrative observation diagram by the TinyRig documentation team. It compares readings at the same three points; it doesn't depict a device or specify any controls.*
-
-3. Send a report through Inbox, leaving authorization unchecked for evidence on already authorized work. Include the real task ID, candidate, exact action (or the precise step in the procedure), and a safe artifact reference or a short observation excerpt. For example:
-
-   > TASK_ID, candidate REV, board model/revision, setup and actions per the task's indicator procedure, steps 1–3. Expected off → on → off. Observed off before, on during, on after normal exit. **Fail: state was not restored.** Stopped; used the task procedure’s recovery step R1 and immediately confirmed the indicator was off again. One run; no other board tested.
-
-4. Ask the Strategist to route the observation to the task owner and Project Manager. The owner should tie it to the candidate and check, submit evidence or report the blocker, and request a rerun on a changed candidate if needed. The Project Manager decides whether evidence meets the criterion or work must return for rework. Verify that decision in `tinyrig task show TASK_ID`; if the report is absent from the task evidence or decision, ask for it to be linked before relying on acceptance. A host test cannot stand in for the missing bench observation.
+For your next project, [configure a team for your repository](../configuration.md). With a team already running, use the [operator manual](../operations.md) for Inbox controls, persistent hosting, and recovery.
