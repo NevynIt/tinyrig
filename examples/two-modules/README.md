@@ -13,7 +13,7 @@ python3 -B -m unittest discover -s tests
 
 If you’re in the shipped example, use the quick start in TinyRig’s main README to launch a writable demo copy. In the demo’s Inbox, send the following scope with **Authorize work described in this message** checked.
 
-> Add `--compact` to `python3 -B -m integration.label`. Keep the existing default behaviour. Compact mode collapses runs of whitespace and casefolds the input in the normalizer, then formats it as `label: <text>` in the formatter, with `label: (empty)` for blank content. Coordinate the contract, both module changes, command assembly, independent tests, build verification, and usage notes through the backlog. Report the verified result in Inbox.
+> Add `--compact` to `python3 -B -m integration.label`. Keep the existing default behaviour. Compact mode collapses runs of whitespace and casefolds the input in the normalizer, then formats it as `label: <text>` in the formatter, with `label: (empty)` for blank content. Coordinate the contract, both module changes, command assembly, independent tests, build verification, and usage notes. Record owners and evidence in task notes where useful. Report the verified result in Inbox.
 
 Follow the Architect's contract through acceptance, the two independent module assignments, and integration. Then look for test evidence, a full build check, updated usage notes, and the Strategist's report in Inbox.
 

@@ -5,18 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import sqlite3
 import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import bench, bench_shell, files, gitops, governor, operations, sessions, standing, usb, usb_trace
+from . import files, governor, operations, sessions, standing
 from .codex import CodexError
-from .container_packages import APT_INSTALL, PACKAGE_RECEIPT, package_names
-from .config import MAINTENANCE, Project, boolean, integer, number
+from .config import EFFORTS, MAINTENANCE, Project, boolean, integer, number
 from .store import Store
-from .tasks import ACTIVE, REASSIGNABLE, TaskBoard
+from .tasks import TaskBoard
 
 LOG = logging.getLogger(__name__)
 MAX_MESSAGE = 16 * 1024
@@ -32,24 +30,20 @@ def provider_blocked(error: str | None) -> bool:
 
 
 class Engine:
-    def __init__(self, project: Project, database: Path, now=time.time):
+    def __init__(self, project: Project, database: Path, now=time.time, *, extensions=None):
         self.project = project
         self.now = now
         self.state = database.parent
-        self.bench = (
-            bench.load(self.state, project.repository)
-            if any("bench" in seat.capabilities for seat in project.seats.values()) else bench.Registry({}, {})
-        )
-        self.bench_running = False
-        self.package_drain_until = 0.0
+        self.extensions = extensions
+        self.drain_until = 0.0
         self.store = Store(database, list(project.seats), now, str(project.repository))
         self.db = self.store.db
-        self.tasks = TaskBoard(
-            self.db, seats=project.seats, manager=project.manager_seat,
-            repository=project.repository, now=now, enqueue=self.store.enqueue,
-            max_active=project.max_active_per_seat,
-        )
-        self.retire_coordination_assignments()
+        self.tasks = TaskBoard(self.db, seats=project.seats, manager=project.manager_seat, now=now)
+        with self.db:
+            self.db.execute("""
+                UPDATE messages SET state='obsolete', error='Maintenance destination retired'
+                WHERE recipient=? AND state='queued'
+            """, (MAINTENANCE,))
         self.runtime = None
         self.connected = False
         self.lock = asyncio.Lock()
@@ -63,33 +57,10 @@ class Engine:
         self.standing_seen: dict[str, str] = {}
         self.wdog_due = self.now() + self.watchdog()["interval_minutes"] * 60
 
-    def retire_coordination_assignments(self):
-        manager = self.project.manager_seat
-        with self.db:
-            self.db.execute("""
-                UPDATE messages SET state='obsolete', error='Maintenance destination retired'
-                WHERE recipient=? AND state='queued'
-            """, (MAINTENANCE,))
-            rows = self.db.execute(
-                "SELECT * FROM tasks WHERE owner=? AND status IN (?, ?, ?, ?)", (manager, *ACTIVE, "submitted"),
-            ).fetchall()
-            for row in rows:
-                task = self.tasks.change(
-                    row, "tinyrig", "release-coordination-assignment", owner=None, status="backlog",
-                    pause_reason=row["pause_reason"] or "Project Manager assignments have been retired. Choose an execution seat.",
-                    event_details={"previous_owner": manager, "previous_status": row["status"]},
-                )
-                self.db.execute("""
-                    UPDATE messages SET state='cancelled', error='Project Manager assignment retired'
-                    WHERE task_id=? AND kind='assignment'
-                      AND state IN ('queued', 'dispatching', 'delivered', 'uncertain', 'failed')
-                """, (task["id"],))
-                self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{task['id']}",))
-
-    def isolate_blocked_session(self, row, message):
+    def isolate_blocked_session(self, row, messages):
         name, thread = row["name"], row["thread"]
         with self.db:
-            if message:
+            for message in messages:
                 self.db.execute("UPDATE messages SET state='blocked' WHERE id=?", (message["id"],))
                 if message["sender"] in self.project.seats:
                     self.store.enqueue(
@@ -110,11 +81,11 @@ class Engine:
         self.standing_seen.pop(thread, None)
 
     def isolate_recorded_block(self, row):
-        failure = self.db.execute("""
+        failures = self.db.execute("""
             SELECT * FROM messages WHERE recipient=? AND thread=? AND state='failed' AND error=?
-            ORDER BY id DESC LIMIT 1
-        """, (row["name"], row["thread"], row["error"])).fetchone()
-        self.isolate_blocked_session(row, failure)
+            ORDER BY id
+        """, (row["name"], row["thread"], row["error"])).fetchall()
+        self.isolate_blocked_session(row, failures)
 
     def emit(self, method: str, payload: dict) -> None:
         self.events.put_nowait((method, payload))
@@ -157,8 +128,6 @@ class Engine:
             if row["seat"] in self.project.seats and self.store.seat(row["seat"])["thread"] != row["thread"]:
                 await self.archive(row["thread"])
         await self.refresh_limits()
-        if self.store.seat(self.project.manager_seat)["state"] == "error":
-            self.wdog_due = self.now()
         self.wake.set()
 
     async def close(self) -> None:
@@ -183,6 +152,7 @@ class Engine:
             while not self.events.empty():
                 method, payload = self.events.get_nowait()
                 await self.handle_event(method, payload)
+            self.check_watchdog()
             if not self.connected:
                 if self.now() >= self.next_connect:
                     try:
@@ -202,7 +172,6 @@ class Engine:
             self.check_active_threads()
             if self.now() >= self.next_limits:
                 await self.refresh_limits()
-            self.check_watchdog()
             await self.deliver()
 
     async def refresh_limits(self) -> None:
@@ -236,6 +205,8 @@ class Engine:
             override=self.store.setting("budget_override", False),
             speed=self.store.setting("budget_speed"),
         )
+        if status["telemetry"] == "unknown" and not status["admission_stopped"] and not status["discretionary"]:
+            status["ready_at"] = self.next_limits or None
         error = self.store.setting("allowance_error")
         if error:
             status["telemetry_error"] = error
@@ -243,86 +214,32 @@ class Engine:
 
     def watchdog(self):
         return {
-            "enabled": self.store.setting("watchdog_enabled", self.project.watchdog.enabled),
+            "enabled": True,
             "interval_minutes": self.store.setting("watchdog_interval", self.project.watchdog.interval_minutes),
             "last_checked": self.store.setting("watchdog_checked"),
             "last_reminder": self.store.setting("watchdog_reminded"),
         }
 
     def check_watchdog(self) -> None:
-        settings = self.watchdog()
         now = self.now()
-        if not settings["enabled"] or now < self.wdog_due:
+        if now < self.wdog_due:
             return
-        self.wdog_due = now + settings["interval_minutes"] * 60
-        seats = {name: self.seat_status(name) for name in self.project.seats}
-        tasks = self.tasks.outstanding()
-        assignments, attention = [], []
-        for task in tasks:
-            owner = seats.get(task["owner"], {})
-            waiting = self.watchdog_wait(task, owner)
-            brief = {key: task[key] for key in (
-                "id", "title", "status", "owner", "reason", "paused", "pause_reason", "dependencies",
-            )}
-            brief.update(waiting_for=waiting, seat_state=owner.get("state"),
-                         seconds_since_update=max(0, int(now - task["updated_at"])))
-            assignments.append(brief)
-            if waiting not in {"paused", "working"}:
-                attention.append(task["id"])
+        self.wdog_due = now + self.watchdog()["interval_minutes"] * 60
         manager = self.project.manager_seat
-        unavailable = seats[manager]["stopped"] or seats[manager]["state"] in {"error", "offline", "recovering"}
-        recipient = self.project.inbox_seat if unavailable else manager
-        if unavailable:
-            assignments = [
-                {key: task[key] for key in ("id", "status", "owner", "paused", "waiting_for")}
-                for task in assignments
-            ]
-            prompt = ("Watchdog. The Project Manager is unavailable. Use this task metadata to tell the operator "
-                      "what is waiting and which independent work can continue. Respect task holds.")
-        else:
-            prompt = ("Watchdog. Check the current standing authorizations before surfacing a decision. "
-                      "Use the waiting reasons to advance independent work or identify the next decision. Respect task holds.")
         with self.db:
             self.store.save_setting("watchdog_checked", now)
-            pending = self.db.execute(
-                """SELECT 1 FROM messages WHERE recipient=? AND kind='watchdog'
-                   AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1""", (recipient,),
-            ).fetchone()
-            if attention and not pending:
-                self.store.enqueue("tinyrig", recipient, prompt + "\n"
-                    + json.dumps({
-                        "needs_attention": attention[:40], "assignments": assignments[:40],
-                        "working": [name for name, seat in seats.items() if seat["state"] == "working"],
-                        "assignment_limit": self.project.max_active_per_seat,
-                        "assignments_by_seat": {
-                            name: [task["id"] for task in tasks if task["owner"] == name and task["status"] in ACTIVE]
-                            for name, seat in self.project.seats.items() if "task_report" in seat.capabilities
-                        },
-                        "seat_errors": [
-                            {"seat": seat["name"], "state": seat["state"]}
-                            for seat in seats.values() if seat["state"] in {"error", "offline", "recovering"}
-                        ],
-                        "budget": self.budget()["reason"],
-                    }), kind="watchdog")
+            pending = self.db.execute("""
+                SELECT 1 FROM messages WHERE recipient=? AND kind='watchdog'
+                AND state IN ('queued', 'dispatching', 'delivered') LIMIT 1
+            """, (manager,)).fetchone()
+            if not pending:
+                self.store.enqueue(
+                    "tinyrig", manager,
+                    "Watchdog. Review standing authorizations and check whether the approved work "
+                    "needs your attention. Use your judgment about what to do next.",
+                    kind="watchdog",
+                )
                 self.store.save_setting("watchdog_reminded", now)
-
-    @staticmethod
-    def watchdog_wait(task, owner):
-        if task["paused"]:
-            return "paused"
-        if not task["ready"]:
-            return "dependencies"
-        if task["status"] == "submitted":
-            return "review"
-        if task["status"] == "stalled":
-            return "reported blocker"
-        if not task["owner"]:
-            return "assignment"
-        if owner.get("state") in {"budget-paused", "error", "offline"}:
-            return owner["state"]
-        if owner.get("active_task") == task["id"]:
-            return "working"
-        return "owner turn"
 
     def capacity_wait(self, thread, error):
         if "model is at capacity" in error.casefold():
@@ -332,9 +249,12 @@ class Engine:
 
     def seat_status(self, name):
         row = dict(self.seat(name))
+        row.update(self.model_summary(self.effective_seat(name)))
         row["stopped"] = bool(row["stopped"])
         rotation = self.store.rotation(name)
         row["rotation"] = rotation["phase"] if rotation else None
+        if rotation and rotation["target_model"] is not None:
+            row["pending_model"] = self.model_summary(self.successor_seat(name, rotation))
         if rotation and rotation["error"]:
             row["rotation_error"] = rotation["error"]
         row["thread_binding"] = ("bound" if self.sessions.ready(row["thread"]) else
@@ -345,11 +265,10 @@ class Engine:
             row["context_occupancy"] = round(usage, 4)
         row["queued"] = len(self.store.queued(name))
         if row["active_turn"]:
-            active = self.db.execute(
-                "SELECT task_id FROM messages WHERE thread=? AND turn=?", (row["thread"], row["active_turn"])
-            ).fetchone()
-            if active and active["task_id"]:
-                row["active_task"] = active["task_id"]
+            messages = self.store.turn_messages(row["thread"], row["active_turn"])
+            tasks = list(dict.fromkeys(message["task_id"] for message in messages if message["task_id"]))
+            if tasks:
+                row.update(active_task=tasks[0], active_tasks=tasks)
         return row
 
     def seat(self, name):
@@ -359,13 +278,15 @@ class Engine:
 
     def check_active_threads(self):
         for row in self.db.execute("""
-            SELECT name, thread, active_turn FROM seats WHERE thread IS NOT NULL
+            SELECT name, thread, active_turn, 0 AS successor FROM seats WHERE thread IS NOT NULL
               AND active_turn IS NOT NULL AND active_turn<>?
             UNION ALL
-            SELECT seat, successor, turn FROM rotations WHERE phase='successor' AND turn IS NOT NULL
+            SELECT seat, successor, turn, 1 FROM rotations WHERE phase='successor' AND turn IS NOT NULL
         """, (TURN_PENDING,)):
-            if row["name"] in self.project.seats:
-                self.sessions.schedule(self.runtime, self.project.seats[row["name"]], row["thread"], row["active_turn"])
+            name = row["name"]
+            if name in self.project.seats:
+                seat = self.successor_seat(name, self.store.rotation(name)) if row["successor"] else self.effective_seat(name)
+                self.sessions.schedule(self.runtime, seat, row["thread"], row["active_turn"])
 
     async def apply_session_check(self, result):
         row = self.db.execute("SELECT * FROM seats WHERE thread=?", (result.thread,)).fetchone()
@@ -426,7 +347,7 @@ class Engine:
             return False
         if row["active_turn"] or self.sessions.ready(row["thread"]):
             return True
-        result = await self.sessions.check(self.runtime, self.project.seats[name], row["thread"])
+        result = await self.sessions.check(self.runtime, self.effective_seat(name), row["thread"])
         await self.apply_session_check(result)
         return result.status == "ready"
 
@@ -445,7 +366,7 @@ class Engine:
         if not self.connected:
             self.set_state(name, "offline", "Codex App Server is disconnected")
             return False
-        seat = self.project.seats[name]
+        seat = self.effective_seat(name)
         generation = row["generation"] + 1
         if not self.sessions.may_start(name):
             return False
@@ -478,7 +399,7 @@ class Engine:
             return await self.start(row["name"])
         if self.sessions.ready(row["thread"]):
             return True
-        if self.sessions.schedule(self.runtime, self.project.seats[row["name"]], row["thread"]):
+        if self.sessions.schedule(self.runtime, self.effective_seat(row["name"]), row["thread"]):
             if row["state"] != "recovering":
                 self.set_state(row["name"], "recovering", CHECKING_THREAD)
         return False
@@ -501,54 +422,53 @@ class Engine:
             self.db.execute("UPDATE seats SET stopped=1, state='offline' WHERE name=?", (name,))
         return self.seat_status(name)
 
-    def allowed_delivery(self, message, name, budget):
-        if budget["admission_stopped"]:
-            return False
-        if message["kind"] == "assignment":
-            return budget["discretionary"]
-        if message["sender"] in {ADMIN, MAINTENANCE} or message["kind"] in {
-            "authorization", "result", "watchdog", "task-control",
-        }:
-            return True
-        if any(
-            task["status"] in {"started", "stalled"} for task in self.tasks.active(name)
-        ):
-            return True
-        if name == self.project.manager_seat and message["sender"] == self.project.inbox_seat:
-            return True
-        return budget["discretionary"]
+    def occupied_turn_slots(self, local=None) -> int:
+        rows = self.db.execute("""
+            SELECT name, 0 AS successor FROM seats WHERE active_turn IS NOT NULL
+            UNION ALL
+            SELECT seat, 1 FROM rotations WHERE phase='successor'
+        """)
+        if local is None:
+            return sum(1 for _ in rows)
+        return sum(
+            (self.successor_seat(name, self.store.rotation(name)) if successor else self.effective_seat(name)).local == local
+            for name, successor in rows if name in self.project.seats
+        )
 
-    def occupied_turn_slots(self) -> int:
-        return self.db.execute("""
-            SELECT (SELECT COUNT(*) FROM seats WHERE active_turn IS NOT NULL)
-                 + (SELECT COUNT(*) FROM rotations WHERE phase='successor')
-        """).fetchone()[0]
+    def admission_seat(self, name, rotation):
+        if rotation and rotation["phase"] in {"starting-successor", "successor"}:
+            return self.successor_seat(name, rotation)
+        return self.effective_seat(name)
+
+    def seat_budget(self, seat, cloud_budget):
+        if not seat.local:
+            return cloud_budget
+        slots = self.project.local_inference.max_concurrent
+        return {"discretionary": True, "max_concurrent": slots, "configured_max_concurrent": slots}
 
     def delivery_wait(self, message, seat, budget, busy, *, forced=False):
         if message["state"] == "held":
             return message["error"] or "Delivery held"
-        if self.held_assignment(message):
-            return "Task is paused"
         if seat["stopped"]:
             return "Seat stopped by operator"
-        if seat["state"] == "error":
-            return "Seat in error"
+        if seat["state"] == "error" and not self.sessions.ready(seat["thread"]):
+            return seat["error"] or "Checking Codex session"
         if seat["state"] == "recovering":
             return seat["error"] or "Checking Codex session"
         if self.sessions.checking(seat["thread"]):
             return "Checking Codex session"
         if not self.connected:
             return "Codex disconnected"
-        if self.now() < self.package_drain_until:
+        if self.now() < self.drain_until:
             return "Waiting for factory restart"
         phase = seat["rotation"]
-        if phase in {"handover", "starting-successor", "successor"} or (
-            phase == "pending" and not forced and self.safe_to_rotate(seat["name"], self.store.rotation(seat["name"]))
-        ):
+        if phase in {"handover", "starting-successor", "successor"} or (phase == "pending" and not forced):
+            if not budget["discretionary"] and not seat["active_turn"] and phase in {"pending", "starting-successor"}:
+                return "Budget · " + budget["reason"]
             return "Seat handover in progress"
         if seat["active_turn"]:
             return "Seat is handling another turn"
-        if not forced and not self.allowed_delivery(message, seat["name"], budget):
+        if not forced and not budget["discretionary"]:
             return "Budget · " + budget["reason"]
         if busy >= self.turn_slot_limit(budget, forced):
             return "All turn slots are in use"
@@ -589,8 +509,13 @@ class Engine:
     def ordered_queue(self, seat=None, *, budget=None, warm=None):
         budget = self.budget() if budget is None else budget
         warm = self.warm_seats() if warm is None else warm
-        return sorted(self.store.queue_order(seat),
-                      key=lambda row: self.delivery_order(row["recipient"], row, not budget["admission_stopped"], warm))
+        def order(row):
+            name = row["recipient"]
+            allowed = (name in self.project.seats and
+                       self.seat_budget(self.admission_seat(name, self.store.rotation(name)), budget)["discretionary"])
+            return self.delivery_order(name, row, allowed, warm)
+
+        return sorted(self.store.queue_order(seat), key=order)
 
     def preparing_delivery(self, row):
         # Give the first session check one slot until it answers or times out. Recovery retries can wait.
@@ -598,58 +523,56 @@ class Engine:
                 and (row["state"] not in {"error", "recovering"} or row["error"] == CHECKING_THREAD))
 
     async def deliver(self) -> None:
-        if self.now() < self.package_drain_until:
+        if self.now() < self.drain_until:
             return
-        budget = self.budget()
-        busy = self.occupied_turn_slots()
-        reserved = 0
+        cloud_budget = self.budget()
+        busy = {local: self.occupied_turn_slots(local) for local in (False, True)}
+        reserved = {False: 0, True: 0}
         warm = self.warm_seats()
-        pending = set()
-        heads = {}
-        routes = set()
-        for entry in self.ordered_queue(budget=budget, warm=warm):
-            message = self.store.message(entry["id"])
-            name, route = message["recipient"], (message["sender"], message["recipient"])
-            if route in routes:
-                continue
-            routes.add(route)
-            if self.held_assignment(message):
-                continue
-            pending.add(name)
-            if entry["forced"] or self.allowed_delivery(message, name, budget):
-                heads.setdefault(name, entry)
-        for name in sorted(self.project.seats,
-                           key=lambda seat: self.delivery_order(seat, heads.get(seat), not budget["admission_stopped"], warm)):
-            force = bool(name in heads and heads[name]["forced"])
-            if busy + reserved >= self.turn_slot_limit(budget, force):
-                continue
+        queues = {}
+        for message in self.ordered_queue(budget=cloud_budget, warm=warm):
+            queues.setdefault(message["recipient"], []).append(message)
+        heads = {name: queue[0] for name, queue in queues.items()}
+        rotations = {name: self.store.rotation(name) for name in self.project.seats}
+        seats = {name: self.admission_seat(name, rotation) for name, rotation in rotations.items()}
+        budgets = {name: self.seat_budget(seat, cloud_budget) for name, seat in seats.items()}
+        for name in sorted(seats, key=lambda key: self.delivery_order(
+            key, heads.get(key), budgets[key]["discretionary"], warm,
+        )):
             row = self.store.seat(name)
             if row["stopped"] or row["active_turn"]:
                 continue
-            rotation = self.store.rotation(name)
-            if rotation and rotation["phase"] in {"handover", "starting-successor", "successor"}:
-                if rotation["phase"] == "starting-successor" and not budget["admission_stopped"]:
-                    busy += await self.start_successor(name, rotation)
-                continue
-            if rotation and rotation["phase"] == "pending" and not force and self.safe_to_rotate(name, rotation):
-                if not budget["admission_stopped"] and await self.prepare_seat(row):
-                    busy += await self.request_handover(name)
-                continue
-            message = self.store.message(heads[name]["id"]) if name in heads else None
-            if message is None:
-                if name in pending:
+            rotation = rotations[name]
+            local = seats[name].local
+            budget = budgets[name]
+            phase = rotation["phase"] if rotation else None
+            force = bool(name in heads and heads[name]["forced"] and phase != "starting-successor")
+            waiting_rotation = phase == "starting-successor" or (phase == "pending" and not force)
+            if not budget["discretionary"] and not force:
+                if (name in heads or waiting_rotation) and row["state"] not in {"error", "recovering"}:
                     self.set_state(name, "budget-paused", budget["reason"])
-                elif row["state"] == "budget-paused":
-                    self.set_state(name, "idle" if row["thread"] else "not-started")
                 continue
-            if await self.prepare_seat(row):
-                busy += await self.delivery_turn(name, message)
-            elif self.preparing_delivery(row):
-                reserved += 1
+            if row["state"] == "budget-paused":
+                self.set_state(name, "idle" if row["thread"] else "not-started")
+            if busy[local] + reserved[local] >= self.turn_slot_limit(budget, force):
+                continue
+            if rotation and rotation["phase"] in {"handover", "successor"}:
+                continue
+            if waiting_rotation:
+                if rotation["phase"] == "starting-successor":
+                    busy[local] += await self.start_successor(name, rotation)
+                elif await self.prepare_seat(row):
+                    busy[local] += await self.request_handover(name)
+                continue
+            if name in heads:
+                if await self.prepare_seat(row):
+                    busy[local] += await self.delivery_turn(name, self.delivery_batch(queues[name]))
+                elif self.preparing_delivery(row):
+                    reserved[local] += 1
 
-    def held_assignment(self, message):
-        return (message["kind"] == "assignment" and message["task_id"] is not None
-                and self.tasks.get_task(message["task_id"])["pause_reason"] is not None)
+    def quiesce(self, *, seconds=15):
+        self.drain_until = self.now() + seconds if seconds else 0
+        return not self.occupied_turn_slots()
 
     def standing_context(self) -> str:
         try:
@@ -658,97 +581,111 @@ class Engine:
             body = "(file unavailable; use existing verified decisions or ask the operator if needed)"
         return "Current standing authorizations within approved objectives (read-only copy):\n" + body
 
-    async def delivery_turn(self, name, message) -> bool:
+    def delivery_batch(self, queue):
+        batch = []
+        for entry in queue:
+            if entry["forced_at"] is not None and batch:
+                break
+            message = self.store.message(entry["id"])
+            if message["kind"] == "handover" and batch:
+                break
+            batch.append(message)
+            if entry["forced_at"] is not None or message["kind"] == "handover":
+                break
+        return batch
+
+    def delivery_text(self, name, messages, authorizations):
+        parts = []
+        if len(messages) > 1:
+            parts.append(f"TinyRig is delivering {len(messages)} queued messages for this turn.")
+        include_budget = name == self.project.inbox_seat
+        for index, message in enumerate(messages):
+            header = f"TinyRig message {message['id']} from {message['sender']} ({message['kind']})."
+            if message["sender"] == MAINTENANCE:
+                header += "\nHarness maintenance update. Only the controlling human can approve project scope."
+            if index == 0 and authorizations:
+                header += "\n\n" + authorizations
+            if message["task_id"]:
+                task = self.tasks.get_task(message["task_id"])
+                header += f"\nRelated task note: {message['task_id']}. Recorded status: {task['status']}."
+                if task["pause_reason"]:
+                    header += f" Recorded pause: {task['pause_reason']}"
+            if include_budget and message["sender"] == ADMIN:
+                budget = self.budget()
+                snapshot = {key: budget[key] for key in (
+                    "telemetry", "windows", "remaining_percent", "ideal_used_percent",
+                    "target_remaining_percent", "max_concurrent",
+                    "discretionary", "admission_stopped", "reason", "ready_at",
+                ) if key in budget}
+                header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
+                include_budget = False
+            parts.append(f"{header}\n\n{message['body']}")
+        return "\n\n".join(parts)
+
+    async def delivery_turn(self, name, messages) -> bool:
         row = self.seat(name)
         thread = row["thread"]
-        message_id = message["id"]
+        ids = [message["id"] for message in messages]
+        seat = self.effective_seat(name)
+        kinds = {message["kind"] for message in messages}
+        handover = "handover" in kinds
+        authorizations = self.standing_context()
+        include_standing = self.standing_seen.get(thread) != authorizations or kinds & {"watchdog", "handover"}
+        text = self.delivery_text(name, messages, authorizations if include_standing else None)
+        can_write = (bool(seat.write) or "environment_setup" in seat.capabilities) and not handover
         with self.db:
             self.db.execute("UPDATE seats SET state='working', active_turn=?, error=NULL WHERE name=?",
                             (TURN_PENDING, name))
-            self.db.execute("UPDATE messages SET state='dispatching', thread=? WHERE id=?", (thread, message_id))
-        seat = self.effective_seat(name)
-        header = f"TinyRig message {message_id} from {message['sender']} ({message['kind']})."
-        if message["sender"] == MAINTENANCE:
-            header += "\nHarness maintenance update. Only the controlling human can approve project scope."
-        authorizations = self.standing_context()
-        if self.standing_seen.get(thread) != authorizations or message["kind"] in {"watchdog", "handover"}:
-            header += "\n\n" + authorizations
-        task_paused = False
-        if message["task_id"]:
-            task = self.tasks.get_task(message["task_id"])
-            task_paused = task["pause_reason"] is not None
-            header += f"\nRelated task: {message['task_id']}. Current task status: {task['status']}."
-            if task_paused:
-                header += f" Paused: {task['pause_reason']}"
-            else:
-                header += " Task hold: clear."
-        if name == self.project.inbox_seat and message["sender"] == ADMIN:
-            budget = self.budget()
-            snapshot = {key: budget[key] for key in (
-                "telemetry", "windows", "remaining_percent", "ideal_used_percent",
-                "target_remaining_percent", "max_concurrent",
-                "discretionary", "admission_stopped", "reason",
-            ) if key in budget}
-            header += f"\nCurrent TinyRig budget (read-only): {json.dumps(snapshot)}"
-        text = f"{header}\n\n{message['body']}"
-        can_write = (bool(seat.write) or "environment_setup" in seat.capabilities) and not task_paused and message["kind"] != "handover" and any(
-            not item["paused"] and item["status"] in {"assigned", "started"} and (
-                not item["write_scope"] or all(
-                    any(root.is_relative_to(self.project.repository / scope) for scope in item["write_scope"])
-                    for root in seat.write
-                )
-            ) for item in self.tasks.active(name)
-        )
+            self.db.executemany("UPDATE messages SET state='dispatching', thread=? WHERE id=?",
+                                ((thread, message_id) for message_id in ids))
         try:
             turn = await self.runtime.turn(seat, thread, text, writable=can_write)
         except CodexError as exc:
+            detail = str(exc)
+            state = "failed" if exc.code is not None else "uncertain"
             with self.db:
                 self.db.execute("UPDATE seats SET active_turn=NULL WHERE name=?", (name,))
-                self.db.execute("UPDATE messages SET state=?, error=? WHERE id=?",
-                                ("failed" if exc.code is not None else "uncertain", str(exc), message_id))
+                self.db.executemany("UPDATE messages SET state=?, error=? WHERE id=?",
+                                    ((state, detail, message_id) for message_id in ids))
             self.sessions.forget(thread)
             if exc.code is None:
                 self.sessions.check_connection(self.runtime)
-            cooldown = self.capacity_wait(thread, str(exc))
-            self.set_state(name, "recovering" if cooldown else "error", cooldown or str(exc))
-            if provider_blocked(str(exc)):
-                self.isolate_blocked_session(row, message)
+            cooldown = self.capacity_wait(thread, detail)
+            self.set_state(name, "recovering" if cooldown else "error", cooldown or detail)
+            if provider_blocked(detail):
+                self.isolate_blocked_session(row, messages)
                 await self.archive(thread)
                 return False
-            if name == self.project.manager_seat:
-                self.wdog_due = self.now()
-            if message["kind"] == "handover":
-                await self.fail_rotation(name, str(exc))
+            if handover:
+                await self.fail_rotation(name, detail)
             return False
         with self.db:
             self.db.execute("UPDATE seats SET active_turn=? WHERE name=?", (turn, name))
-            self.db.execute("UPDATE messages SET state='delivered', turn=? WHERE id=?", (turn, message_id))
-            self.store.record_turn_started()
+            self.db.executemany("UPDATE messages SET state='delivered', turn=? WHERE id=?",
+                                ((turn, message_id) for message_id in ids))
+            if not seat.local:
+                self.store.record_turn_started()
             if self.project.budget.prefer_warm_seats:
                 self.store.save_setting(f"seat.warm:{name}", {"thread": thread, "turn": turn, "finished": None})
         self.sessions.watch(thread, turn)
         self.standing_seen[thread] = authorizations
         return True
 
-    def safe_to_rotate(self, name, rotation) -> bool:
-        active = self.tasks.active(name)
-        return not active or (bool(rotation["checkpoint"]) and all(task["status"] == "stalled" for task in active))
-
-    def request_rotation(self, name, checkpoint=False):
+    def request_rotation(self, name, checkpoint=False, *, target_model=None):
         seat = self.seat(name)
         if not seat["thread"]:
             raise ValueError("Seat has no native thread to rotate")
         current = self.store.rotation(name)
         if current and current["phase"] not in {"pending", "failed"}:
             raise ValueError("Rotation is already in progress")
-        if checkpoint and any(task["status"] != "stalled" for task in self.tasks.active(name)):
-            raise ValueError("A checkpoint requires all current assignments to be stalled")
+        if current and target_model is None:
+            target_model = current["target_model"]
         with self.db:
             self.db.execute("""
-                INSERT INTO rotations (seat,phase,checkpoint) VALUES (?,'pending',?)
+                INSERT INTO rotations (seat,phase,checkpoint,target_model) VALUES (?,'pending',?,?)
                 ON CONFLICT(seat) DO UPDATE SET phase='pending', checkpoint=excluded.checkpoint,
-                    turn=NULL, handover=NULL, error=NULL
-            """, (name, checkpoint))
+                    target_model=excluded.target_model, turn=NULL, handover=NULL, error=NULL
+            """, (name, checkpoint, target_model))
         return self.seat_status(name)
 
     async def request_handover(self, name):
@@ -764,7 +701,7 @@ class Engine:
         with self.db:
             self.db.execute("UPDATE rotations SET phase='handover', successor=NULL WHERE seat=?", (name,))
             message = self.store.enqueue("tinyrig", name, prompt, kind="handover")
-        return await self.delivery_turn(name, message)
+        return await self.delivery_turn(name, [message])
 
     def save_handover(self, name, args):
         rotation = self.store.rotation(name)
@@ -783,7 +720,7 @@ class Engine:
         return {"stored": True, "generation": data["generation"]}
 
     async def start_successor(self, name, rotation) -> bool:
-        seat = self.effective_seat(name)
+        seat = self.successor_seat(name, rotation)
         generation = self.seat(name)["generation"] + 1
         try:
             candidate = await sessions.start(self.runtime, seat, generation)
@@ -793,9 +730,8 @@ class Engine:
             text = (
                 "Continue this existing logical seat with the attached handover. "
                 "Acknowledge this initialization briefly. Wait for TinyRig to deliver pending messages "
-                "or an assigned task before taking further action.\n\n"
-                + rotation["handover"] + "\n\nActive work:\n"
-                + json.dumps(self.tasks.active(name), ensure_ascii=False)
+                "before taking further action.\n\n"
+                + rotation["handover"]
                 + "\n\n" + self.standing_context()
             )
             turn = await self.runtime.turn(seat, candidate, text, writable=False)
@@ -804,7 +740,8 @@ class Engine:
             return False
         with self.db:
             self.db.execute("UPDATE rotations SET turn=? WHERE seat=?", (turn, name))
-            self.store.record_turn_started()
+            if not seat.local:
+                self.store.record_turn_started()
         self.sessions.watch(candidate, turn)
         return True
 
@@ -832,6 +769,8 @@ class Engine:
                             (name, generation, rotation["successor"], self.now()))
             self.db.execute("UPDATE generations SET archive_error='Archive pending' WHERE thread=?",
                             (seat["thread"],))
+            if rotation["target_model"] is not None:
+                self.save_model(name, json.loads(rotation["target_model"]))
             self.db.execute("DELETE FROM rotations WHERE seat=?", (name,))
         self.sessions.bind(rotation["successor"])
         self.standing_seen.pop(seat["thread"], None)
@@ -857,9 +796,11 @@ class Engine:
         if method == "account/rateLimits/updated":
             limit = event.get("rateLimits") or {}
             if limit.get("limitId") in (None, "codex") and limit:
+                updated = governor.snapshot({"rateLimits": limit}, self.now())
+                if not updated["windows"]:
+                    return
                 previous = self.store.setting("allowance", {})
                 with self.db:
-                    updated = governor.snapshot({"rateLimits": limit}, self.now())
                     # The notification omits these account-level facts from the polled response.
                     updated.update({key: previous.get(key) for key in ("ordinary_usage_allowed", "reset_credits")})
                     self.save_allowance(updated)
@@ -912,11 +853,11 @@ class Engine:
         answer = self.answers.pop(key, "")
         explicit = key in self.explicit_replies
         self.explicit_replies.discard(key)
-        message = self.db.execute("SELECT * FROM messages WHERE thread=? AND turn=?", key).fetchone()
+        messages = self.store.turn_messages(thread, turn_id)
         completed = turn.get("status") == "completed"
         error = (turn.get("error") or {}).get("message") or turn.get("status", "unknown")
-        if message and turn.get("status") == "interrupted" and message["error"]:
-            error = message["error"]
+        if turn.get("status") == "interrupted":
+            error = next((message["error"] for message in messages if message["error"]), error)
         if completed and not answer:
             for item in reversed(turn.get("items") or []):
                 if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
@@ -935,18 +876,16 @@ class Engine:
             detail = cooldown or (None if available else error)
             self.db.execute("UPDATE seats SET active_turn=NULL,state=?,error=? WHERE name=?",
                             (state, detail, name))
-            if message:
-                self.db.execute("UPDATE messages SET state=?,error=? WHERE id=?",
-                                ("processed" if completed else "failed", None if completed else error, message["id"]))
-                if completed and name == self.project.inbox_seat and message["sender"] == ADMIN and not explicit and answer.strip():
-                    self.store.enqueue(name, ADMIN, answer)
+            self.db.execute("UPDATE messages SET state=?,error=? WHERE thread=? AND turn=?",
+                            ("processed" if completed else "failed", None if completed else error, *key))
+            if (completed and name == self.project.inbox_seat and not explicit and answer.strip()
+                    and any(message["sender"] == ADMIN for message in messages)):
+                self.store.enqueue(name, ADMIN, answer)
         if not completed and provider_blocked(error):
-            self.isolate_blocked_session(row, message)
+            self.isolate_blocked_session(row, messages)
             await self.archive(thread)
             return
-        if not completed and name == self.project.manager_seat:
-            self.wdog_due = self.now()
-        if message and message["kind"] == "handover":
+        if any(message["kind"] == "handover" for message in messages):
             rotation = self.store.rotation(name)
             if completed and rotation and rotation["handover"]:
                 with self.db:
@@ -994,69 +933,18 @@ class Engine:
                 "shared.read", "shared.list", "standing.show", "queue.list",
             }:
                 raise ValueError("Only continuity and read operations are available during handover")
-            if op not in {"bench.run", "bench.capture", "bench.shell"}:
+            if self.extensions is not None and op in self.extensions.long_operations:
+                work = self.extensions.start(op, args, actor)
+            else:
                 result = await self.handle(op, args, actor)
                 if op == "message.send" and args["recipient"] == ADMIN:
                     self.explicit_replies.add((thread, turn))
                 self.wake.set()
                 return result
-            task = self.tasks.get_task(args["id"])
-            if task["owner"] != actor or task["status"] != "started":
-                raise ValueError("A started task assigned to this seat is required")
-            if task["pause_reason"] is not None:
-                raise ValueError("This task is paused")
-            if self.bench_running:
-                raise ValueError("Another host bench command is running")
-            port_name = args.get("port")
-            port = self.bench.ports.get(port_name)
-            if port_name is not None and (port is None or port.baud is None):
-                raise ValueError("Choose a USB port configured for serial capture")
-            details = {"port": port_name} if port else {}
-            if op == "bench.capture":
-                seconds = integer(args["seconds"], "capture seconds", 1, 60)
-                work = usb.capture(port, seconds)
-            elif op == "bench.shell":
-                details["argv"] = args["argv"]
-                trace_port = args.get("trace_port")
-                if trace_port is not None:
-                    details["trace_port"] = trace_port
-                work = bench_shell.run(self.state, actor, args["argv"], args.get("timeout", 30), trace_port)
-            else:
-                command = self.bench_command(args["name"])
-                if command.task is not None and command.task != args["id"]:
-                    raise ValueError(f"This host bench command is registered for {command.task}")
-                details["name"] = args["name"]
-                shared_file = args.get("shared_file")
-                if shared_file is not None:
-                    details["shared_file"] = shared_file
-                work = bench.run(command, self.state, shared_file, port)
-            with self.db:
-                self.tasks.record(task["seq"], actor, op, self.now(), details)
-            self.bench_running = True
-        receipt = {"error": "Interrupted"}
         try:
-            result = await work
-            receipt = {key: value for key, value in result.items()
-                       if key in {"exit_code", "timed_out", "truncated"}}
-            if port:
-                receipt["serial_events"] = len(result.get("serial", result)["events"])
-        except (OSError, ValueError, asyncio.CancelledError) as error:
-            receipt = {"error": str(error) or "Cancelled"}
-            raise
+            return await work
         finally:
-            async with self.lock:
-                self.bench_running = False
-                with self.db:
-                    self.tasks.record(task["seq"], actor, "bench.result", self.now(),
-                                      details | receipt)
-                self.wake.set()
-        return result
-
-    def bench_command(self, name):
-        command = self.bench.commands.get(name)
-        if command is None:
-            raise ValueError("Unknown host bench command. Use the bench list tool.")
-        return command
+            self.wake.set()
 
     async def dispatch(self, op: str, args: dict, actor: str = ADMIN):
         if actor != ADMIN:
@@ -1091,7 +979,8 @@ class Engine:
     def queue_page(self, args, seat=None):
         limit = integer(args.get("limit", 20), "queue page size", 1, 50)
         offset = integer(args.get("offset", 0), "queue offset", 0, (1 << 63) - 1)
-        budget, busy = self.budget(), self.occupied_turn_slots()
+        budget = self.budget()
+        busy = {local: self.occupied_turn_slots(local) for local in (False, True)}
         order = self.ordered_queue(seat, budget=budget)
         states, queued = {}, []
         for entry in order[offset:offset + limit]:
@@ -1102,7 +991,9 @@ class Engine:
             if declared:
                 if name not in states:
                     states[name] = self.seat_status(name)
-                wait = self.delivery_wait(message, states[name], budget, busy, forced=entry["forced"])
+                routed = self.admission_seat(name, self.store.rotation(name))
+                wait = self.delivery_wait(message, states[name], self.seat_budget(routed, budget),
+                                          busy[routed.local], forced=entry["forced"])
             queued.append(message | {"effective_priority": entry["priority"], "delivery_wait": wait,
                                      "force_available": declared,
                                      "earlier_id": entry["first_id"] if entry["first_id"] != entry["id"] else None})
@@ -1121,14 +1012,12 @@ class Engine:
         name = args["seat"]
         seat = self.seat_status(name)
         page = self.queue_page(args, name)
-        active = self.db.execute(
-            "SELECT * FROM messages WHERE thread=? AND turn=?", (seat["thread"], seat["active_turn"]),
-        ).fetchone()
+        active = [dict(row) for row in self.store.turn_messages(seat["thread"], seat["active_turn"])]
         held = [dict(row) for row in self.db.execute("""
             SELECT id,sender,error FROM messages WHERE recipient=? AND state='held' ORDER BY id LIMIT 20
         """, (name,))]
         return {"seat": name, "priority": self.project.seats[name].priority, "state": seat["state"],
-                "active": dict(active) if active else None, "held": held, **page}
+                "active": active[0] if active else None, "active_deliveries": active, "held": held, **page}
 
     def queue_message(self, message_id, *, states=("queued",)):
         message = self.store.message(integer(message_id, "message ID", 1, (1 << 63) - 1))
@@ -1173,7 +1062,11 @@ class Engine:
             raise ValueError("Finish your current turn to free its slot")
         if not self.connected:
             raise ValueError("Codex is disconnected")
-        budget = self.budget()
+        routed_seat = self.effective_seat(recipient["name"])
+        local = routed_seat.local
+        if self.effective_seat(victim["name"]).local != local:
+            raise ValueError("Choose a seat in the same execution pool")
+        budget = self.seat_budget(routed_seat, self.budget())
         if not budget["discretionary"]:
             raise ValueError(f"New turns are waiting on budget: {budget['reason']}")
         if recipient["stopped"] or recipient["state"] in {"error", "recovering"}:
@@ -1185,7 +1078,7 @@ class Engine:
             if rotation and rotation["phase"] != "failed":
                 raise ValueError("Wait for the seat handover to finish")
         if (recipient["name"] != victim["name"]
-                and (recipient["active_turn"] or self.occupied_turn_slots() != budget["max_concurrent"])):
+                and (recipient["active_turn"] or self.occupied_turn_slots(local) != budget["max_concurrent"])):
             raise ValueError("Interrupt the recipient itself, or choose one active seat when all turn slots are in use")
         self.store.reorder_queue([message["id"]])
         try:
@@ -1294,7 +1187,7 @@ class Engine:
             if task["paused"]:
                 activity = "paused"
             elif task["status"] == "started":
-                if owner.get("active_task") == task["id"]:
+                if task["id"] in owner.get("active_tasks", ()):
                     activity = "running"
                 elif owner.get("state") in {"error", "offline", "recovering"}:
                     activity = "blocked"
@@ -1360,246 +1253,109 @@ class Engine:
                 COUNT(CASE WHEN t.status='stalled' THEN 1 END) AS stalled,
                 COUNT(CASE WHEN t.status='submitted' THEN 1 END) AS submitted,
                 COUNT(CASE WHEN t.status='completed' THEN 1 END) AS completed,
+                COUNT(CASE WHEN t.status='failed' THEN 1 END) AS failed,
                 COUNT(CASE WHEN t.status='obsolete' THEN 1 END) AS obsolete
             FROM objectives o LEFT JOIN tasks t ON t.objective_seq=o.seq
             GROUP BY o.seq ORDER BY o.seq DESC
         """)
-        stages = ("queued", "started", "stalled", "submitted", "completed", "obsolete")
+        stages = ("queued", "started", "stalled", "submitted", "completed", "failed", "obsolete")
         return [
             self.tasks.objective(row) | {"counts": {stage: row[stage] for stage in stages
-                                                   if stage != "obsolete" or row[stage]}}
+                                                   if stage not in {"failed", "obsolete"} or row[stage]}}
             for row in rows
         ]
 
-    def scoped_write(self, seat, args):
-        path = files.file_path(self.project, seat, args["path"], write=True)
-        for task in self.tasks.active(seat.name):
-            if task["status"] != "started" or task["paused"]:
-                continue
-            if not task["write_scope"] or any(path.is_relative_to(Path(scope)) for scope in task["write_scope"]):
-                return files.write_file(self.project, seat, args["path"], args["content"])
-        raise ValueError("A started task covering this file is required")
-
-    def assign_gate(self, name):
-        self.seat(name)
-        rotation = self.store.rotation(name)
-        if rotation and rotation["phase"] != "failed":
-            raise ValueError(f"{name} is waiting for a context rotation")
-
-    def assign_task(self, args, actor):
-        name = args["seat"]
-        self.assign_gate(name)
-        if "task_report" not in self.project.seats[name].capabilities:
-            raise ValueError("Assigned seats must be able to report progress")
-        previous = self.tasks.get_task(args["id"])
-        owner = previous["owner"]
-        if previous["status"] not in REASSIGNABLE or owner == name:
-            return self.tasks.handle("task.assign", args, actor)
-
-        old_seat = self.store.seat(owner)
-        rotation = self.store.rotation(owner)
-        if (old_seat and old_seat["active_turn"]) or (rotation and rotation["phase"] == "successor"):
-            raise ValueError(f"Wait for {owner}'s current turn to finish before reassigning {args['id']}")
-
-        with self.db:
-            self.db.execute("BEGIN")
-            task = self.tasks.handle("task.assign", args, actor)
-            self.store.supersede_assignment(task["id"], owner)
-            self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{task['id']}",))
-            return task
-
-    def close_task(self, op, args, actor):
-        task = self.tasks.get_task(args["id"])
-        if op == "task.obe" and task["status"] == "obsolete":
-            return self.tasks.handle(op, args, actor)
-        owner = self.store.seat(task["owner"])
-        if owner and owner["active_turn"]:
-            raise ValueError(f"Wait for {task['owner']}'s current turn to finish before closing {args['id']}")
-        with self.db:
-            self.db.execute("BEGIN")
-            closed = self.tasks.handle(op, args, actor)
-            reason = "Task marked OBE" if op == "task.obe" else "Task closed as failed"
-            self.db.execute("""
-                UPDATE messages SET state='cancelled', error=?
-                WHERE task_id=? AND kind='assignment' AND state IN ('queued', 'failed', 'uncertain')
-            """, (reason, args["id"]))
-            self.db.execute("DELETE FROM settings WHERE key=?", (f"git_approval:{args['id']}",))
-            return closed
-
-    async def git_status(self, actor):
-        seat = self.project.seats.get(actor)
-        if seat is None:
-            raise ValueError("Git status is scoped to a seat. Operators can use Git from the project folder.")
-        repo = self.project.repository
-        scope = list(dict.fromkeys(root.relative_to(repo).as_posix() for root in seat.read + seat.write))
-        if not scope:
-            raise ValueError("Git status requires a readable repository directory")
-        result = await asyncio.to_thread(gitops.status, repo, scope)
-        visible = []
-        for change in result["changes"]:
-            try:
-                path = files.file_path(self.project, seat, change["path"], write=False)
-                if (repo / path).resolve() == repo / path:
-                    visible.append(change)
-            except (OSError, RuntimeError, ValueError):
-                continue
-        return result | {"changes": visible[:500], "truncated": len(visible) > 500}
-
-    def commit_task(self, task_id):
-        task = self.tasks.task(self.tasks.get_task(task_id))
-        if task["paused"]:
-            raise ValueError("This task is paused")
-        name = task["owner"]
-        if name not in self.project.seats or "git_commit" not in self.project.seats[name].capabilities:
-            raise ValueError("This task has no assignee with Git commit authority")
-        roots = self.project.seats[name].write
-        scope = self.tasks.scope_paths(task["write_scope"])
-        if not scope or not all(any(path.is_relative_to(root) for root in roots) for path in scope):
-            raise ValueError("A task approved for Git requires an explicit write scope within the assignee's directories")
-        return task
-
-    async def authorize_commit(self, task_id):
-        task = self.commit_task(task_id)
-        if task["status"] not in {"assigned", "started"}:
-            raise ValueError("Authorize a local commit while the task is assigned or started")
-        target = await asyncio.to_thread(gitops.current, self.project.repository)
-        grant = {
-            "id": task["id"], "seat": task["owner"], "scope": task["write_scope"],
-            "target": target, "authorized_at": self.now(),
-        }
-        with self.db:
-            self.store.save_setting(f"git_approval:{task['id']}", grant)
-            self.tasks.record(self.tasks.get_task(task["id"])["seq"], ADMIN, "authorize-commit", self.now(), grant)
-        return grant
-
-    async def commit_scoped(self, actor, args):
-        task = self.commit_task(args["id"])
-        grant_key = f"git_approval:{task['id']}"
-        grant = self.store.setting(grant_key)
-        if actor != task["owner"] or task["status"] != "started":
-            raise ValueError("Only the seat performing this started task can make its scoped commit")
-        if not grant or grant.get("used_commit") or grant["seat"] != actor or grant["scope"] != task["write_scope"]:
-            raise ValueError("One-time operator authorization is required for this local commit")
-        message = args["message"].strip()
-        if not message or len(message.encode("utf-8")) > 1024:
-            raise ValueError("Commit message must be nonempty and at most 1 KiB")
-        result = await asyncio.to_thread(
-            gitops.commit, self.project.repository, grant["scope"], grant["target"],
-            f"{message}\n\nTinyRig-Task: {task['id']}\nTinyRig-Seat: {actor}",
-        )
-        with self.db:
-            self.store.save_setting(grant_key, grant | {"used_commit": result["head"]})
-            self.tasks.record(self.tasks.get_task(task["id"])["seq"], actor, "commit", self.now(), result)
-        return result
+    def model_selection(self, name, settings):
+        seat = self.project.seats[name]
+        if settings is None or (seat.local and "local" not in settings):
+            return seat
+        local = settings.get("local", seat.local)
+        return replace(seat, **settings, web_search=seat.web_search and not local)
 
     def effective_seat(self, name):
-        seat = self.project.seats[name]
-        settings = self.store.setting(f"seat.model:{name}")
-        return replace(seat, **settings) if settings else seat
+        return self.model_selection(name, self.store.setting(f"seat.model:{name}"))
+
+    def successor_seat(self, name, rotation):
+        if rotation["target_model"] is not None:
+            return self.model_selection(name, json.loads(rotation["target_model"]))
+        return self.effective_seat(name)
+
+    @staticmethod
+    def model_summary(seat):
+        return {"model": seat.model, "effort": seat.effort, "provider": "local" if seat.local else "cloud"}
+
+    def save_model(self, name, settings):
+        self.store.save_setting(f"seat.model:{name}", settings)
+        self.store.save_setting(f"seat.warm:{name}", None)
+
+    def change_model(self, name, settings):
+        rotation = self.store.rotation(name)
+        if rotation and rotation["target_model"] is not None and rotation["phase"] not in {"pending", "failed"}:
+            raise ValueError("A provider handoff is already running for this seat")
+        if self.seat(name)["thread"] and self.effective_seat(name).local != self.model_selection(name, settings).local:
+            self.request_rotation(name, checkpoint=True, target_model=json.dumps(settings))
+        else:
+            with self.db:
+                if rotation and rotation["target_model"] is not None:
+                    if rotation["phase"] == "pending" and not rotation["successor"]:
+                        self.db.execute("DELETE FROM rotations WHERE seat=?", (name,))
+                    else:
+                        self.db.execute("UPDATE rotations SET phase='failed', target_model=NULL WHERE seat=?", (name,))
+                self.save_model(name, settings)
 
     async def seat_models(self, op, args):
         name = args.get("seat", self.project.inbox_seat)
         self.seat(name)
+        inference = self.project.local_inference
+        levels = {}
+        for seat in self.project.seats.values():
+            if seat.local:
+                levels.setdefault(seat.model, set()).add(seat.effort)
+        if inference:
+            levels.update(dict(inference.models))
+        local_catalogue = {key: {"label": key, "efforts": [level for level in EFFORTS if level in accepted]}
+                           for key, accepted in levels.items()}
         catalogue = {}
         if self.connected:
             try:
                 async with asyncio.timeout(sessions.CHECK_TIMEOUT_SECONDS):
                     catalogue = await self.runtime.models()
-            except (CodexError, TimeoutError) as exc:
-                if op == "seat.models.set":
-                    raise ValueError("Could not load the Codex model list. Try again shortly.") from exc
-
+            except (CodexError, TimeoutError):
+                pass
         if op == "seat.models.set":
             model, effort = args.get("model"), args.get("effort")
-            configured = self.project.seats[name]
+            provider = args.get("provider", "cloud")
             if model == "" and effort == "":
-                # Explicitly restore the provider default after a turn-level override.
-                default = next((key for key, entry in catalogue.items() if entry["default"]), None)
-                if configured.model is None and default is None:
-                    raise ValueError("Codex did not report a default model")
-                settings = None if configured.model else {"model": default, "effort": configured.effort}
-            elif isinstance(model, str) and model in catalogue and effort in catalogue[model]["efforts"]:
-                settings = {"model": model, "effort": effort}
+                configured = self.project.seats[name]
+                settings = None
+                if configured.model is None:
+                    # Turn-level overrides need an explicit provider default to reset them.
+                    default = next((key for key, entry in catalogue.items() if entry["default"]), None)
+                    if default is None:
+                        raise ValueError("Codex did not report a default model")
+                    settings = {"model": default, "effort": configured.effort, "local": configured.local}
+            elif (provider in ("cloud", "local") and isinstance(model, str)
+                  and (entry := (local_catalogue if provider == "local" else catalogue).get(model))
+                  and effort in entry["efforts"]):
+                settings = {"model": model, "effort": effort, "local": provider == "local"}
             else:
-                raise ValueError("Choose a model and reasoning level that Codex currently offers")
-            with self.db:
-                self.store.save_setting(f"seat.model:{name}", settings)
-                self.store.save_setting(f"seat.warm:{name}", None)
+                raise ValueError("Choose an available provider, model and reasoning level")
+            self.change_model(name, settings)
 
-        seats = [self.effective_seat(seat) for seat in self.project.seats]
-        return {"seat": name, "catalogue": catalogue, "seats": [
-            {"name": seat.name, "model": seat.model, "effort": seat.effort} for seat in seats
-        ]}
+        rows = []
+        for key in self.project.seats:
+            entry = {"name": key} | self.model_summary(self.effective_seat(key))
+            rotation = self.store.rotation(key)
+            if rotation and rotation["target_model"] is not None:
+                entry.update(pending_model=self.model_summary(self.successor_seat(key, rotation)),
+                             rotation=rotation["phase"], rotation_error=rotation["error"])
+            rows.append(entry)
+        return {"seat": name, "catalogue": catalogue, "local_catalogue": local_catalogue, "seats": rows}
 
     async def handle(self, op, args, actor):
         name = args.get("seat")
-        if op == "environment.packages.status":
-            return {
-                "enabled": os.environ.get("TINYRIG_MANAGE_PACKAGES") == "1",
-                "installed": self.store.setting("managed_packages", []),
-                "request": self.store.setting("package_request"),
-            }
-        if op == "environment.packages.set":
-            if os.environ.get("TINYRIG_MANAGE_PACKAGES") != "1":
-                raise ValueError("Start this container with managed packages enabled")
-            task = self.tasks.get_task(args["id"])
-            if actor == ADMIN or task["owner"] != actor or task["status"] != "started" or task["pause_reason"]:
-                raise ValueError("A started, unpaused Environment assignment is required")
-            packages = package_names(args["packages"])
-            existing = self.store.setting("package_request")
-            if existing and existing["state"] == "queued":
-                raise ValueError("A package rebuild is already queued")
-            if packages == self.store.setting("managed_packages", []):
-                return {"state": "applied", "packages": packages}
-            with self.db:
-                record = {"packages": packages, "seat": actor, "task": args["id"], "state": "queued"}
-                self.store.save_setting("package_request", record)
-            return record
-        if op in {"container.packages.drain", "container.packages.finish"}:
-            if actor != ADMIN:
-                raise ValueError("The host launcher owns package rebuilds")
-            if op.endswith(".drain"):
-                self.package_drain_until = self.now() + 15
-                busy = self.db.execute("SELECT 1 FROM seats WHERE active_turn IS NOT NULL").fetchone()
-                rotating = self.db.execute("SELECT 1 FROM rotations WHERE phase IN ('handover','successor')").fetchone()
-                return {"ready": not (busy or rotating or self.bench_running)}
-            record = self.store.setting("package_request")
-            if record and record["state"] == "queued":
-                error = args.get("error")
-                receipt = None
-                if not error and record["packages"] and PACKAGE_RECEIPT.is_file():
-                    rows = PACKAGE_RECEIPT.read_text().splitlines()
-                    receipt = {
-                        "command": f"{APT_INSTALL} {' '.join(record['packages'])}",
-                        "exit_code": 0,
-                        "packages": [
-                            dict(zip(("name", "version", "status"), row.split("\t"), strict=True))
-                            for row in rows
-                        ],
-                    }
-                with self.db:
-                    self.store.save_setting("package_request", record | {
-                        "state": "failed" if error else "applied", "error": error, "receipt": receipt,
-                    })
-                    if not error:
-                        self.store.save_setting("managed_packages", record["packages"])
-                    body = f"Factory package rebuild failed: {error}" if error else (
-                        f"The factory restarted with the managed packages: {', '.join(record['packages']) or '(empty list)'}. "
-                        "Use environment.packages.status for the Debian package receipt, then verify the tools in your current container."
-                    )
-                    self.store.enqueue("tinyrig", record["seat"], body, task_id=record["task"], kind="task-control")
-            self.package_drain_until = 0
-            return {"finished": True}
-        if op in {"task.close-failed", "task.obe"}:
-            return self.close_task(op, args, actor)
-        if op == "task.assign":
-            if name == self.project.manager_seat:
-                raise ValueError("The Project Manager coordinates work. Assign this task to an execution seat.")
-            return self.assign_task(args, actor)
-        if op == "task.reject":
-            self.assign_gate(self.tasks.get_task(args.get("id"))["owner"])
-        if op == "task.authorize-commit":
-            return await self.authorize_commit(args.get("id"))
+        if self.extensions is not None and op in self.extensions.controls:
+            return await self.extensions.handle(op, args, actor, self.store, self.quiesce)
         if op.startswith(("task.", "objective.")):
             if op == "objective.create":
                 args = {"body": self.message_body(args.get("body"))}
@@ -1617,12 +1373,8 @@ class Engine:
                 self.seat(name)
                 seat = self.project.seats[name]
                 result = self.project.inspect(name) | {"tools": operations.native_tools(seat)}
-                if "bench" in seat.capabilities:
-                    result["bench_commands"] = {key: value.description for key, value in self.bench.commands.items()}
-                    result["bench_usb_ports"] = list(self.bench.ports)
-                if "bench_shell" in seat.capabilities:
-                    result["bench_shell_devices"] = [str(path) for path in bench_shell.devices()]
-                    result["usb_trace_ports"] = usb_trace.ports()
+                if self.extensions is not None:
+                    result.update(self.extensions.inspect(seat))
                 return result
             case "prompt.inspect":
                 return self.project.inspect_prompts(name)
@@ -1746,13 +1498,10 @@ class Engine:
                 return self.budget()
             case "watchdog.status":
                 return self.watchdog()
-            case "watchdog.enable" | "watchdog.disable" | "watchdog.interval":
+            case "watchdog.interval":
                 with self.db:
-                    if op == "watchdog.interval":
-                        self.store.save_setting("watchdog_interval",
-                                                number(args.get("minutes"), "watchdog interval", 0.01, 1440))
-                    else:
-                        self.store.save_setting("watchdog_enabled", op == "watchdog.enable")
+                    self.store.save_setting("watchdog_interval",
+                                            number(args.get("minutes"), "watchdog interval", 0.01, 1440))
                 self.wdog_due = self.now() + self.watchdog()["interval_minutes"] * 60
                 return self.watchdog()
             case "skill.read":
@@ -1765,7 +1514,7 @@ class Engine:
             case "file.read":
                 return files.read_file(self.project, self.project.seats[actor], args["path"])
             case "file.write":
-                return self.scoped_write(self.project.seats[actor], args)
+                return files.write_file(self.project, self.project.seats[actor], args["path"], args["content"])
             case "shared.list":
                 return files.list_entries(self.state / "shared", files.shared_path(args["path"], directory=True))
             case "shared.read":
@@ -1776,18 +1525,5 @@ class Engine:
             case "shared.remove":
                 relative = files.shared_path(args["path"], owner=actor)
                 return files.remove_shared_file(self.state / "shared", relative)
-            case "bench.list":
-                return [{"name": name, "description": command.description, "timeout": command.timeout,
-                         "task": command.task, "accepts_shared_file": command.accepts_shared_file}
-                        for name, command in self.bench.commands.items()]
-            case "bench.inspect":
-                return bench.inspect(self.bench_command(args["name"]))
-            case "bench.devices":
-                return {name: usb.inventory(port) | {"baud": port.baud, "assert_dtr": port.assert_dtr}
-                        for name, port in self.bench.ports.items()}
-            case "git.status":
-                return await self.git_status(actor)
-            case "git.commit":
-                return await self.commit_scoped(actor, args)
             case _:
                 raise ValueError(f"Unknown operation: {op}")

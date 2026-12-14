@@ -10,24 +10,24 @@ Inbox updates while it’s visible. Use **Refresh** to check immediately. If you
 
 ## Authorize the change
 
-![Discussion goes to the Strategist for a reply. Explicit approval creates an objective that proceeds through assignment, submitted evidence, and a manager decision.](assets/approval-flow.svg)
+![Typical workflow for the shipped factory. Explicit approval creates an objective, the team coordinates scoped assignments by message, and the Project Manager reviews evidence.](assets/approval-flow.svg)
 
-Send the [compact-mode objective](../../examples/two-modules/README.md#compact-mode-exercise) with **Authorize work described in this message** checked. Look for **You** and **Approved work O…** in the history. The `O…` ID identifies the recorded scope. The Strategist carries that ID to the Project Manager, who creates and assigns the tasks.
+Send the [compact-mode objective](../../examples/two-modules/README.md#compact-mode-exercise) with **Authorize work described in this message** checked. Look for **You** and **Approved work O…** in the history. The `O…` ID identifies the recorded scope. The Strategist carries that ID to the Project Manager. The team coordinates assignments by message and can record them as advisory task notes.
 
 If the send outcome is unclear, refresh and check the same scope in Inbox history or `tinyrig objective list` before sending it again. If the approval is present, follow it under **Seat activity → Objectives** or ask the Strategist where it’s waiting. Closing Inbox leaves the service running. [Terminal-only approval and task commands](../operations.md#assign-and-verify-work)
 
 ## Review the result
 
-1. Open **Seat activity → Tell me more** or run `tinyrig task list` to follow the work. Once a seat submits evidence, use `tinyrig task show TASK_ID` with the actual ID to see the owner, dependencies, submission, and any Project Manager decision.
-2. Read the evidence for the candidate, commands, results, and any checks still pending. In the demo directory, run the [compact-mode checks](../../examples/two-modules/README.md#check-the-result) and look at the updated usage notes. The Project Manager records acceptance or sends the task back for rework.
-3. If a check differs from the submission, send the Strategist the task ID, candidate, command or procedure, expected result, and what you observed. Leave the approval box clear when reporting evidence. Use `tinyrig task log TASK_ID` to trace the resulting decision.
+1. Open **Seat activity → Tell me more** to see running turns and waits. Run `tinyrig task list` to find recorded notes, then use `tinyrig task show TASK_ID` with the actual ID to see any recorded owner, status, next step, or evidence.
+2. Read the team's report for the candidate, commands, results, and any checks still pending. In the demo directory, run the [compact-mode checks](../../examples/two-modules/README.md#check-the-result) and look at the updated usage notes. Ask the Strategist for the Project Manager's review if the report leaves the outcome unclear.
+3. If a check differs from the report, send the Strategist the task ID if available, candidate, command or procedure, expected result, and what you observed. Leave the approval box clear when reporting evidence. Where the team records the outcome in a note, `tinyrig task log TASK_ID` shows the edits.
 
 ## When a check needs you
 
-Ask for the task ID, exact candidate, setup, procedure, and pass condition. For example, a device test might require an indicator to return to its starting state when exiting a test mode. With the team’s device-specific procedure, record the indicator before, during, and after the test. A supported starting state that differs from the temporary state makes a failed restore visible.
+Ask for the exact candidate, setup, procedure, pass condition, and task ID if there is one. For example, a device test might require an indicator to return to its starting state when exiting a test mode. With the team’s device-specific procedure, record the indicator before, during, and after the test. A supported starting state that differs from the temporary state makes a failed restore visible.
 
 ![Example indicator check. Expected off, on, off. Observed off, on, on.](assets/indicator-check.svg)
 
-Report which steps you could perform, what you observed, and any recovery you performed. Mark the check blocked if the candidate, device, or procedure is missing. Ask the Strategist to link the report to the task, then check the submission and decision with `tinyrig task show TASK_ID`.
+Report which steps you could perform, what you observed, and any recovery you performed. Say the check is blocked if the candidate, device, or procedure is missing. Ask the Strategist to route the observation and link it to the relevant note if the team is keeping one.
 
 For your next project, [configure a team for your repository](../configuration.md). With a team already running, use the [operator manual](../operations.md) for Inbox controls, persistent hosting, and recovery.

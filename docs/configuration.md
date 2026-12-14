@@ -21,12 +21,12 @@ TinyRig searches upward from the current directory and stops at the nearest Git 
 | Factory `[templates.NAME]` | `base_prompt`, `parameters`, `fragments`, `skills`, `capabilities`, `read`, `write`, `web_search`, `model`, `models`, `effort`, `max_effort` |
 | Project `[project]` | `name`, `factory`, `factory_version`, `repository`, `instructions`, `inbox_seat`, `manager_seat` |
 | Project `[paths]` | Named repository-relative directories |
-| Project `[seats.NAME]` | `template`, required template parameters, `instructions`, `skills`, `capabilities`, `read`, `write`, `web_search`, `model`, `effort`, `network_domains`, `priority` (−100 to 100) |
-| Both `[watchdog]` | `enabled`, `interval_minutes` (defaults to 30) |
+| Project `[seats.NAME]` | `template`, required template parameters, `instructions`, `skills`, `capabilities`, `read`, `write`, `web_search`, `model`, `effort`, `network_domains`, `priority` (−100 to 100), `local` |
+| Project `[local_inference]` | Loopback `url`, `max_concurrent`, `context_tokens`, optional `models` and `unix_socket`. See [local inference setup](operations.md#local-inference-seats) |
+| Both `[watchdog]` | `interval_minutes` (defaults to 30) |
 | Both `[budget]` | `enabled`, `pacing` (`"linear"`), `remaining_at_reset`, `max_concurrent`, `prefer_warm_seats`, `auto_redeem_reset` (`false`) |
-| Both `[tasks]` | `max_active_per_seat`, `require_acceptance` (`true`) |
 
-Project policy values take precedence over factory values. Use `${name}` in templates for a `[paths]` binding or a required seat parameter. Seat grants for skills, capabilities, paths, and hosted search can narrow the template. TOML model overrides follow the template's `models` allowlist or configured `model`, and `effort` is limited by `max_effort`. Use Inbox to view or change the seat's effective model and effort. [Inbox model settings](operations.md#inbox-controls)
+Project policy values take precedence over factory values. Use `${name}` in templates for a `[paths]` binding or a required seat parameter. Seat grants for skills, capabilities, paths, and hosted search can narrow the template. TOML model overrides follow the template's `models` allowlist or configured `model`, and `effort` is limited by `max_effort`. Use Inbox to view or change a seat's effective model, provider, and effort. Older `[tasks]` settings and `[watchdog].enabled` are accepted for compatibility and ignored. [Inbox model settings](operations.md#inbox-controls)
 
 The capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, `bench`, `bench_shell`, and `environment_setup`. `build` enables the native shell. Repository-wide `read = ["."]` is available through the text tools on seats without a native shell, as in the stock Architect template. Text tools exclude protected paths, the active configuration files, and symlinks.
 
@@ -50,7 +50,7 @@ The [host setup reference](operations.md#optional-host-setups) covers toolchains
 
 TinyRig assembles the role's base prompt, factory culture and protocol, selected fragments, project and seat instructions, then its own identity, permissions, working style, and routing instructions. The built-in instructions ask seats to research unfamiliar work through their available tools or a teammate and use the findings to choose a small test. Skills load on demand. Messages, task details, and handovers arrive at runtime. Keep role judgment in the template, repository facts in the project, and the behavior and evidence for a particular change in its task.
 
-Native shell seats use Codex sandbox profiles. TinyRig can select the writable profile when an unpaused, assigned or started task covers all of the seat's writable roots. With only narrower assignments, use the read-only shell for verification and the scoped text tools for edits on a started task. Shell network access is off by default. An Environment seat can use configured download hosts, and a Researcher can have a separate hosted search grant.
+TinyRig enforces the seat's file grants through its text tools and Codex sandbox profiles. Ordinary turns can use the seat's configured writable roots. Session handovers use a read-only profile. Task notes record operational decisions and leave the underlying access grants in place. Shell network access is off by default. An Environment seat can use configured download hosts, and a Researcher can have a separate hosted search grant.
 
 Use the state directory's `shared/SEAT` folders to hand off artifacts. Each seat manages its own folder and can read the others' files. Shell seats see these at `$TINYRIG_SHARED/SEAT` and have a private `$TMPDIR` for scratch work. Send the artifact path and the result it supports in the handoff.
 

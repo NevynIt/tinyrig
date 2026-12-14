@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS rotations (
     handover TEXT,
     successor TEXT UNIQUE,
     turn TEXT,
-    error TEXT
+    error TEXT,
+    target_model TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -86,6 +87,9 @@ class Store:
                 self.db.execute("ALTER TABLE messages ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 0")
             if "forced_at" not in columns:
                 self.db.execute("ALTER TABLE messages ADD COLUMN forced_at REAL")
+            rotation_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(rotations)")}
+            if "target_model" not in rotation_columns:
+                self.db.execute("ALTER TABLE rotations ADD COLUMN target_model TEXT")
             budget_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(budget_activity)")}
             if "duration_minutes" not in budget_columns:
                 self.db.execute("ALTER TABLE budget_activity ADD COLUMN duration_minutes REAL")
@@ -194,13 +198,6 @@ class Store:
             "SELECT * FROM messages WHERE recipient=? AND state='queued' ORDER BY id", (name,),
         ).fetchall()
 
-    def supersede_assignment(self, task_id, owner):
-        self.db.execute("""
-            UPDATE messages SET state='cancelled', error='Task reassigned'
-            WHERE task_id=? AND recipient=? AND kind='assignment'
-                AND state IN ('queued', 'failed', 'uncertain')
-        """, (task_id, owner))
-
     def queue_order(self, recipient=None):
         # A promoted message lends its priority to earlier messages on the same route.
         return self.db.execute("""
@@ -215,6 +212,11 @@ class Store:
             SELECT *, forced_at IS NOT NULL AND id=first_id AS forced
             FROM pending
         """, (recipient, recipient)).fetchall()
+
+    def turn_messages(self, thread, turn):
+        return self.db.execute(
+            "SELECT * FROM messages WHERE thread=? AND turn=? ORDER BY id", (thread, turn),
+        ).fetchall()
 
     def reorder_queue(self, ids):
         prior = self.db.execute("""

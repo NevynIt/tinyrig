@@ -9,6 +9,7 @@ import pytest
 from test_engine_workflow import FakeCodex
 from tinyrig import bench, codex, config, files, usb
 from tinyrig.engine import Engine
+from tinyrig.deployment import Deployment
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +52,7 @@ def test_architect_can_find_and_read_docs_anywhere_without_a_shell(bench_project
     assert str(repo) not in codex._filesystem(tmp_path / "seats", architect, writable=True)
 
 
-def test_host_command_is_scoped_to_its_seat_and_started_task(bench_project, tmp_path, monkeypatch):
+def test_host_command_is_scoped_to_its_seat_without_task(bench_project, tmp_path, monkeypatch):
     command = [sys.executable, "-c", "import os; print(os.getenv('SECRET', 'bench ok'))"]
     read_command = [
         sys.executable, "-c", "import sys; print(open(sys.argv[1].removeprefix('input:')).read())",
@@ -75,55 +76,44 @@ def test_host_command_is_scoped_to_its_seat_and_started_task(bench_project, tmp_
     (share / "outside.txt").symlink_to(registry)
 
     async def workflow():
-        engine = Engine(bench_project, tmp_path / "project.db", now=lambda: 1000)
+        engine = Engine(bench_project, tmp_path / "project.db", now=lambda: 1000, extensions=Deployment(bench_project, tmp_path))
         native = FakeCodex(engine)
         await engine.open(native)
         try:
             await engine.dispatch("message.send", {"recipient": "architect", "body": "Check tool boundaries."})
-            objective = await engine.dispatch("objective.create", {"body": "Check the probe."})
-            task = await engine.dispatch("task.create", {
-                "objective": objective["id"], "title": "Check probe", "description": "Use the fixture",
-                "criteria": "Return the probe result",
-            })
-            task_id = task["id"]
-            await engine.dispatch("task.assign", {"id": task_id, "seat": "hardware_testing"})
+            await engine.dispatch("message.send", {"recipient": "hardware_testing", "body": "Check the probe."})
             await engine.step()
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("architect", "bench.run", id=task_id, name="preflight")
+                await native.call("architect", "bench.run", name="preflight")
             assert (await native.call("hardware_testing", "bench.list"))[0]["name"] == "preflight"
             inspected = await native.call("hardware_testing", "bench.inspect", name="preflight")
             assert tuple(inspected["argv"]) == tuple(command)
             assert inspected["sources"][str(review)] == review.read_text()
-            with pytest.raises(ValueError, match="started task"):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="preflight")
-            await native.call("hardware_testing", "task.start", id=task_id)
             with pytest.raises(ValueError, match="unexpected"):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="preflight", argv=[])
+                await native.call("hardware_testing", "bench.run", name="preflight", argv=[])
             with pytest.raises(ValueError, match="Unknown"):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="missing")
-            with pytest.raises(ValueError, match="registered for T999"):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="program")
-            result = await native.call("hardware_testing", "bench.run", id=task_id, name="preflight")
+                await native.call("hardware_testing", "bench.run", name="missing")
+            with pytest.raises(ValueError, match="legacy task restriction"):
+                await native.call("hardware_testing", "bench.run", name="program")
+            result = await native.call("hardware_testing", "bench.run", name="preflight")
             assert result == {"exit_code": 0, "output": "bench ok\n", "timed_out": False, "truncated": False}
             entries = await native.call("hardware_testing", "bench.list")
             assert next(item for item in entries if item["name"] == "file-check")["accepts_shared_file"]
             with pytest.raises(ValueError, match="requires"):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="file-check")
+                await native.call("hardware_testing", "bench.run", name="file-check")
             with pytest.raises(ValueError, match="does not accept"):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="preflight",
+                await native.call("hardware_testing", "bench.run", name="preflight",
                                   shared_file="builder/fixture.txt")
             with pytest.raises(ValueError, match="relative"):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="file-check",
+                await native.call("hardware_testing", "bench.run", name="file-check",
                                   shared_file="builder/../../bench.toml")
             with pytest.raises(OSError):
-                await native.call("hardware_testing", "bench.run", id=task_id, name="file-check",
+                await native.call("hardware_testing", "bench.run", name="file-check",
                                   shared_file="builder/outside.txt")
-            result = await native.call("hardware_testing", "bench.run", id=task_id, name="file-check",
+            result = await native.call("hardware_testing", "bench.run", name="file-check",
                                        shared_file="builder/fixture.txt")
             assert result["exit_code"] == 0 and result["output"] == "builder output\n"
-            task = await engine.dispatch("task.show", {"id": task_id})
-            assert [event["action"] for event in task["history"][-2:]] == ["bench.run", "bench.result"]
-            assert task["history"][-1]["details"]["shared_file"] == "builder/fixture.txt"
+            assert not await engine.dispatch("task.list", {})
         finally:
             await engine.close()
 

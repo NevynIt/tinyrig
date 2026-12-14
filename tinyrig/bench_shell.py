@@ -55,7 +55,7 @@ async def run(state: Path, seat: str, argv: list[str], timeout: int, trace_port:
     for device in selected:
         args.extend(("--dev-bind", str(device), str(device)))
     args.extend(("--", *argv))
-    command = Command("Run an assigned bench command", tuple(args), timeout)
+    command = Command("Run a project bench command", tuple(args), timeout)
     if trace_port is not None:
         return await usb_trace.around(state, seat, trace_port, lambda: run_process(command, state, None))
     return await run_process(command, state, None)

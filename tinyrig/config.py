@@ -10,6 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 from typing import Any
+from urllib.parse import urlsplit
 
 CAPABILITIES = frozenset({
     "message", "task_read", "task_report", "task_manage",
@@ -48,9 +49,9 @@ For a peer who needs an answer, use the message tool to send it to their seat.
 The team owns approved work and its handoffs. Use the available tools and
 shared folders to pass work directly between seats. Keep your share tidy and
 send peers the path and result they need to act. Shared folders follow seat
-ownership, so task write scopes cover repository edits only.
-Use the current recorded task state when instructions cross. At a task pause,
-stop at a safe checkpoint, keep any evidence, and wait for the pause to be lifted.
+ownership. Task notes record what the team agreed and observed. Rely on direct
+messages to coordinate assignments, handoffs, and pauses. Respect the seat's
+filesystem permissions and current operator directions.
 The human receives the Strategist's final reply to a message from Inbox. Use the
 message tool for proactive reports to the human."""
 OPERATOR_GUIDE = "tinyrig_operator_guide"
@@ -79,7 +80,8 @@ pending messages. You can inspect any seat’s delivery queue. Read tinyrig_oper
 how to use TinyRig from Inbox or the command line."""
 MANAGER_PROTOCOL = """Keep ownership of the next action when work stalls. Give
 a prerequisite the team can resolve a seat, and advance work that can proceed.
-Own assignment and review. Execution tasks belong to the seats doing the work.
+Coordinate outcomes and review. Record ownership in task notes and message
+the seats doing the work directly.
 Use the approved objective list to return to the next unfinished slice after
 a blocker or follow-up. Close tasks overtaken by events with a short reason.
 Check the declared seats and their capabilities when a blocker crosses an
@@ -94,7 +96,7 @@ TEMPLATE_FIELDS = {
 }
 SEAT_FIELDS = {
     "template", "instructions", "skills", "capabilities", "read", "write",
-    "web_search", "model", "effort", "network_domains", "priority",
+    "web_search", "model", "effort", "network_domains", "priority", "local",
 }
 
 
@@ -129,6 +131,7 @@ class SeatSpec:
     network_domains: tuple[str, ...] = ()
     inbox_contact: bool = False
     priority: int = 0
+    local: bool = False
 
     @property
     def shell(self) -> bool:
@@ -137,7 +140,6 @@ class SeatSpec:
 
 @dataclass(frozen=True)
 class WatchdogPolicy:
-    enabled: bool = True
     interval_minutes: float = 30
 
 
@@ -149,6 +151,15 @@ class BudgetPolicy:
     max_concurrent: int = 3
     auto_redeem_reset: bool = False
     prefer_warm_seats: bool = False
+
+
+@dataclass(frozen=True)
+class LocalInference:
+    url: str
+    max_concurrent: int
+    context_tokens: int
+    unix_socket: bool = False
+    models: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -164,7 +175,7 @@ class Project:
     manager_seat: str
     watchdog: WatchdogPolicy
     budget: BudgetPolicy
-    max_active_per_seat: int
+    local_inference: LocalInference | None = None
 
     def inspect_prompts(self, name: str | None) -> list[dict[str, Any]]:
         if name is None:
@@ -179,6 +190,7 @@ class Project:
             "seat": seat.name,
             "template": seat.template,
             "priority": seat.priority,
+            "provider": "local" if seat.local else "cloud",
             "parameters": seat.parameters,
             "base_prompt": seat.prompt,
             "prompt_layers": [vars(layer) for layer in seat.prompt_layers],
@@ -398,7 +410,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
                        " Shared seat folders are under $TINYRIG_SHARED."
                        " The shell starts in your seat workspace."),) if "build" in capabilities else ()),
         *((PromptLayer("tinyrig.environment_packages",
-                       "For system packages, use the factory package tools on a started assignment. "
+                       "For system packages, use the factory package tools. "
                        "Keep the managed list complete. TinyRig builds it and notifies you after a safe restart. "
                        "Verify the result before reporting it ready."),) if "environment_setup" in capabilities else ()),
         PromptLayer("tinyrig.working_style", WORKING_STYLE),
@@ -413,6 +425,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         grants["read"], grants["write"], use_web, model, effort, parameters, layers,
         text_only_root=repository if repository in grants["read"] else None, network_domains=domains,
         inbox_contact=inbox_contact,
+        local=boolean(instance.get("local", False), f"{label}.local"),
         priority=integer(instance.get("priority", default_priority), f"{label}.priority", -100, 100),
     )
 
@@ -448,6 +461,38 @@ def load_project(factory: Path | None = None, project: Path | None = None) -> Pr
     return load(factory.expanduser(), project_path)
 
 
+def local_inference(definition, seats: dict[str, SeatSpec]) -> LocalInference | None:
+    configured = definition.get("local_inference")
+    local = [seat for seat in seats.values() if seat.local]
+    if configured is None:
+        if local:
+            raise ValueError("Local seats require a [local_inference] endpoint")
+        return None
+    options = table(configured, "local_inference", {"url", "max_concurrent", "context_tokens", "unix_socket", "models"})
+    url = string(options.get("url"), "local_inference.url")
+    parsed = urlsplit(url)
+    if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1"}
+            or not parsed.port or parsed.username is not None or parsed.password is not None
+            or parsed.path != "/v1" or parsed.query or parsed.fragment):
+        raise ValueError("local_inference.url must be a loopback HTTP endpoint with a port and /v1")
+    if any(not seat.model for seat in local):
+        raise ValueError("Local seats require an explicit model")
+    if any(seat.web_search for seat in local):
+        raise ValueError("Disable Codex web search for local seats")
+    models = {}
+    for key, levels in table(options.get("models", {}), "local_inference.models").items():
+        efforts = tuple(strings(levels, f"local model {key} reasoning levels"))
+        if not key.strip() or not efforts or len(set(efforts)) != len(efforts) or not set(efforts) <= set(EFFORTS):
+            raise ValueError(f"Invalid model or reasoning levels in local_inference.models for {key!r}")
+        models[key] = efforts
+    if any(seat.model in models and seat.effort not in models[seat.model] for seat in local):
+        raise ValueError("A local seat's reasoning level is outside its model's configured levels")
+    return LocalInference(url, integer(options.get("max_concurrent", 4), "local_inference.max_concurrent", 1, 16),
+                          integer(options.get("context_tokens", 32768), "local_inference.context_tokens", 8192, 262144),
+                          boolean(options.get("unix_socket", False), "local_inference.unix_socket"),
+                          tuple(models.items()))
+
+
 def load(factory_path: Path, project_path: Path) -> Project:
     factory_path, project_path = factory_path.resolve(), project_path.resolve()
     factory = table(load_toml(factory_path), "factory.toml", {
@@ -455,7 +500,7 @@ def load(factory_path: Path, project_path: Path) -> Project:
         "watchdog", "context", "budget", "tasks",
     })
     definition = table(load_toml(project_path), "project.toml", {
-        "schema_version", "project", "paths", "seats", "watchdog", "context", "budget", "tasks",
+        "schema_version", "project", "paths", "seats", "watchdog", "context", "budget", "tasks", "local_inference",
     })
     identity = table(factory.get("factory", {}), "factory", {"name", "version"})
     project = table(definition.get("project", {}), "project", {
@@ -517,7 +562,8 @@ def load(factory_path: Path, project_path: Path) -> Project:
     if sum("environment_setup" in seat.capabilities for seat in seats.values()) > 1:
         raise ValueError("Only one Environment seat can own the shared toolchain directory")
 
-    watchdog = policy(factory, definition, "watchdog", WatchdogPolicy())
+    # Older factory manifests can still carry the retired enable switch.
+    watchdog = policy(factory, definition, "watchdog", WatchdogPolicy(), legacy=("enabled",))
     # Accept legacy occupancy settings so existing project files can still load.
     legacy_context = {"warning_threshold", "rotation_threshold", "checkpoint_threshold"}
     table(factory.get("context", {}), "factory context", legacy_context)
@@ -525,19 +571,13 @@ def load(factory_path: Path, project_path: Path) -> Project:
     budget = policy(factory, definition, "budget", BudgetPolicy(), legacy=("minimum_remaining", "tolerance"))
     if budget["pacing"] != "linear" or budget["auto_redeem_reset"] is not False:
         raise ValueError("only linear budget pacing and manual account resets are supported")
-    tasks = {"max_active_per_seat": 1, "require_acceptance": True}
-    tasks |= table(factory.get("tasks", {}), "factory tasks", set(tasks))
-    tasks |= table(definition.get("tasks", {}), "project tasks", set(tasks))
-    if tasks["require_acceptance"] is not True:
-        raise ValueError("submitted tasks always require Project Manager acceptance")
     return Project(
         name, repository, factory_name, version, factory_path, project_path,
         seats, inbox, manager,
-        WatchdogPolicy(boolean(watchdog["enabled"], "watchdog.enabled"),
-                       number(watchdog["interval_minutes"], "watchdog.interval_minutes", 0.01, 1440)),
+        WatchdogPolicy(number(watchdog["interval_minutes"], "watchdog.interval_minutes", 0.01, 1440)),
         BudgetPolicy(enabled=boolean(budget["enabled"], "budget.enabled"),
                      remaining_at_reset=number(budget["remaining_at_reset"], "budget.remaining_at_reset", 0, 100),
                      max_concurrent=integer(budget["max_concurrent"], "budget.max_concurrent", 1, 16),
                      prefer_warm_seats=boolean(budget["prefer_warm_seats"], "budget.prefer_warm_seats")),
-        integer(tasks["max_active_per_seat"], "tasks.max_active_per_seat", 1, 8),
+        local_inference(definition, seats),
     )

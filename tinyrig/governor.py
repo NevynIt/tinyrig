@@ -52,7 +52,7 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         "telemetry": "available" if windows else "unknown", "windows": windows,
         "reset_credits": observation.get("reset_credits") if current else None,
         "configured_max_concurrent": policy.max_concurrent,
-        "max_concurrent": 1 if policy.enabled else policy.max_concurrent,
+        "max_concurrent": 1 if policy.enabled else policy.max_concurrent, "ready_at": None,
     }
     hard_limit = observation.get("ordinary_usage_allowed") is False and current
     if not windows:
@@ -79,8 +79,8 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
             "ideal_used_percent": plan,
             "used_percent": displayed_used,
             "catch_up_percent": max(0, curve_headroom),
-            "remaining_percent": round(100 - displayed_used, DIAL_PERCENT_DECIMALS),
             "resets_at": longest["resets_at"],
+            "remaining_percent": round(100 - displayed_used, DIAL_PERCENT_DECIMALS),
             "available_percent_per_hour": round(max(0, remaining - target) / seconds_left * 3600, 2),
             "discretionary": within_pace and short_headroom,
             "reason": (
@@ -88,6 +88,18 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
                 "within pacing envelope" if within_pace else "ahead of pacing or at reserve"
             ),
         }
+        if not short_headroom:
+            status["ready_at"] = max(window["resets_at"] for window in windows[1:] if window["used_percent"] >= 97)
+        if use_curve and not within_pace:
+            next_visible_plan = displayed_used + 0.5 * 10 ** -DIAL_PERCENT_DECIMALS
+            if remaining <= target or next_visible_plan >= spending_limit:
+                ready = longest["resets_at"]
+            elif 0 < status["speed_position"] < 100:
+                elapsed_needed = 1 - paced_fraction(1 - next_visible_plan / spending_limit, status["speed_position"])
+                ready = longest["resets_at"] - duration * (1 - elapsed_needed)
+            else:
+                ready = longest["resets_at"]
+            status["ready_at"] = max(ready, status["ready_at"] or 0)
     if (override or not policy.enabled) and not paused:
         status |= {"discretionary": True, "reason": "operator override" if override else "pacing disabled"}
     if paused:
@@ -96,7 +108,11 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         status |= {"discretionary": False, "reason": "provider account limit", "hard_limit": True}
     else:
         status["hard_limit"] = False
-    status["admission_stopped"] = status["hard_limit"]
+    status["admission_stopped"] = status["hard_limit"] or paused
+    if status["hard_limit"]:
+        status["ready_at"] = max(
+            (window["resets_at"] for window in windows if window["used_percent"] >= 100), default=None,
+        )
     if not status["admission_stopped"]:
         if speed == 0:
             status |= {"admission_stopped": True, "discretionary": False, "reason": "stopped by operator"}
@@ -118,6 +134,8 @@ def budget_status(policy: BudgetPolicy, observation: dict, now: float, *,
         headroom = max(0, min(spendable))
         status["available_now_percent"] = round(headroom, 2) if status["discretionary"] else 0
         status["max_concurrent"] = min(policy.max_concurrent, 1 + int(headroom / HEADROOM_PER_EXTRA_TURN))
+    if status["discretionary"] or paused or speed == 0:
+        status["ready_at"] = None
     return status
 
 

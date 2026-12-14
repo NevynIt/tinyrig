@@ -2,7 +2,7 @@
 
 TinyRig runs a persistent software development team on Codex. A **factory** defines reusable roles and permissions. A **project** binds those roles to named **seats** with responsibilities in one repository. Two seats using the same role can own different directories and keep their own Codex conversations.
 
-Talk to the Strategist through the private browser Inbox or the terminal. When you authorize an objective, the Project Manager assigns tasks with acceptance criteria and reviews the evidence the seats submit. TinyRig keeps the backlog and messages in SQLite and can resume the seats’ Codex conversations after a restart.
+Talk to the Strategist through the private browser Inbox or the terminal. Once you authorize an objective, the team coordinates ownership and reviews evidence through messages. Task notes record decisions and progress. TinyRig keeps objectives, notes, and messages in SQLite and can resume the seats’ Codex conversations after a restart.
 
 ## Try it
 

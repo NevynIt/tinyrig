@@ -1,3 +1,4 @@
+from dataclasses import replace
 import asyncio
 import shutil
 from base64 import b64encode
@@ -37,9 +38,9 @@ def test_maintenance_update_has_its_own_inbox_and_seat_identity(tmp_path):
                 assert "<strong>You</strong>" in body and "Review the labels." in body
                 assert "<strong>Maintenance</strong>" in body and "The harness is ready." in body
             await engine.step()
-            await native.complete("strategist")
             turn = native.active["strategist"]
-            assert "from maintenance" in turn.text and "Only the controlling human" in turn.text
+            assert "from human" in turn.text and "from maintenance" in turn.text
+            assert "Only the controlling human" in turn.text
             with pytest.raises(ValueError, match="unavailable"):
                 await native.call("strategist", "maintenance.send", body="Impersonation attempt.")
             objectives = await native.call("strategist", "objective.list")
@@ -70,9 +71,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
                 }
             if operation in {"budget.status", "budget.dial"}:
                 return {"speed_position": details.get("speed", 50), "reason": "stopped by operator",
-                        "remaining_percent": 57, "used_percent": 43, "resets_at": 2000, "reset_credits": ["private"]}
-            if operation == "budget.history":
-                return [{"time": 900, "remaining_percent": 57, "used_percent": 43, "turns_per_minute": .2, "resets_at": 2000}]
+                        "remaining_percent": 57, "used_percent": 43, "reset_credits": ["private"]}
             messages.extend(
                 [
                     {"id": 1, "sender": "human", "body": details["body"], "timestamp": 1.0},
@@ -92,6 +91,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             page = await response.text()
             assert "Project &amp; partner" in page
             assert 'id="budget-history"' in page and 'id="budget-reset"' in page
+            assert 'id="dial-linear" aria-label="Set linear pacing"' in page
             assert 'href="task-summary">Tell me more</a>' in page
             assert 'href="objectives">Objectives</a>' in page
             assert 'href="standing">Standing authorizations</a>' in page
@@ -121,13 +121,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             origin = {"Origin": str(client.make_url("/").origin())}
             status = await client.get("/budget", headers=AUTH)
             budget = await status.json()
-            assert budget["used_percent"] == 43
-            assert budget["resets_at"] == 2000 and "reset_credits" not in budget
-            assert (await client.get("/budget/history")).status == 401
-            history = await client.get("/budget/history", headers=AUTH)
-            assert (await history.json())[0]["turns_per_minute"] == .2
-            assert calls[-1] == ("budget.history", {}, "human")
-            assert (await client.get("/inbox-budget-history.js", headers=AUTH)).content_type == "text/javascript"
+            assert budget["used_percent"] == 43 and "reset_credits" not in budget
             assert (await client.post("/budget", json={"speed": 0}, headers=AUTH)).status == 403
             assert (await client.post("/budget", json={"speed": 0}, headers=origin)).status == 401
             tuned = await client.post("/budget", json={"speed": 0}, headers=AUTH | origin)
@@ -396,7 +390,9 @@ def test_inbox_changes_model_for_next_turn_and_can_restore_defaults(tmp_path):
     root = Path(__file__).resolve().parents[1]
     repo = tmp_path / "example"
     shutil.copytree(root / "examples/two-modules", repo)
-    project = config.load(root / "factory.toml", repo / "project.toml")
+    project = replace(config.load(root / "factory.toml", repo / "project.toml"), local_inference=config.LocalInference(
+        "http://127.0.0.1:39188/v1", 4, 131072, models=(("qwen4-local", ("low", "high")),),
+    ))
 
     class ModelRuntime(FakeCodex):
         async def models(self):
@@ -441,6 +437,16 @@ def test_inbox_changes_model_for_next_turn_and_can_restore_defaults(tmp_path):
                 page = await client.post(path, data={"choice": "test-model|medium", "reset": "1"}, headers=headers)
                 assert page.status == 200
                 assert engine.effective_seat("strategist").effort == project.seats["strategist"].effort
+                assert "Local · qwen4-local" in body
+                other = next(seat for seat in project.seats if seat != "strategist")
+                path = "/seat-models?seat=" + other
+                page = await client.post(path, data={"choice": "local|qwen4-local|medium"}, headers=headers)
+                assert page.status == 400
+                page = await client.post(path, data={"choice": "local|qwen4-local|high"}, headers=headers)
+                assert page.status == 200 and engine.effective_seat(other).local
+                assert engine.effective_seat(other).effort == "high"
+                page = await client.post(path, data={"choice": "cloud|test-model|medium"}, headers=headers)
+                assert page.status == 200 and not engine.effective_seat(other).local
         finally:
             await engine.close()
 

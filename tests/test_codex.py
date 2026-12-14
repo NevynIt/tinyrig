@@ -10,14 +10,14 @@ from types import SimpleNamespace
 import pytest
 
 from tinyrig import codex
-from tinyrig.config import WORKING_STYLE
+from tinyrig.config import LocalInference, WORKING_STYLE
 
 
 def seat(name, **options):
     return SimpleNamespace(**{
         "name": name, "read": (), "write": (), "web_search": False, "text_only_root": None,
         "capabilities": frozenset(), "network_domains": (),
-        "shell": False, "model": None, "effort": None,
+        "shell": False, "model": None, "effort": None, "local": False,
         "prompt": f"TinyRig replacement for {name}.", **options,
     })
 
@@ -86,6 +86,21 @@ def test_compaction_override_is_scoped_to_api_key_threads(tmp_path, auth_mode):
         assert config["model_auto_compact_token_limit"] == 180_000
     else:
         assert "model_auto_compact_token_limit" not in config
+
+
+def test_local_runtime_keeps_provider_and_context_on_start_and_resume(tmp_path):
+    local = seat("review", model="qwen4-local", local=True)
+    spec = LocalInference("http://127.0.0.1:39188/v1", 4, 32768)
+    runtime = codex.CodexRuntime(tmp_path / "codex", tmp_path / "seats", {"review": local},
+                                 None, None, local_inference=spec)
+    settings = tomllib.loads(codex.render_config(runtime.cwd, runtime.seats, spec))
+    assert settings["model_providers"]["tinyrig-local"]["requires_openai_auth"] is False
+    assert settings["model_providers"]["tinyrig-local"]["wire_api"] == "responses"
+    params = runtime._thread_params(local)
+    assert params["modelProvider"] == "tinyrig-local"
+    assert params["config"]["model_auto_compact_token_limit"] == 24576
+    with pytest.raises(codex.CodexError, match="intended provider"):
+        runtime._bind(local, {"thread": {"modelProvider": "openai"}})
 
 
 def test_warm_resume_requires_the_same_seat_and_a_terminal_receipt(tmp_path):
