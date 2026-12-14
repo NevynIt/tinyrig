@@ -21,14 +21,14 @@ TinyRig searches upward from the current directory and stops at the nearest Git 
 | Factory `[templates.NAME]` | `base_prompt`, `parameters`, `fragments`, `skills`, `capabilities`, `read`, `write`, `web_search`, `model`, `models`, `effort`, `max_effort` |
 | Project `[project]` | `name`, `factory`, `factory_version`, `repository`, `instructions`, `inbox_seat`, `manager_seat` |
 | Project `[paths]` | Named repository-relative directories |
-| Project `[seats.NAME]` | `template`, required template parameters, `instructions`, `skills`, `capabilities`, `read`, `write`, `web_search`, `model`, `effort`, `network_domains`, `priority` (−100 to 100), `local` |
+| Project `[seats.NAME]` | `template`, required template parameters, `instructions`, `skills`, `capabilities`, `read`, `write`, `web_search`, `image_generation`, `model`, `effort`, `network_domains`, `priority` (−100 to 100), `local` |
 | Project `[local_inference]` | Loopback `url`, `max_concurrent`, `context_tokens`, optional `models` and `unix_socket`. See [local inference setup](operations.md#local-inference-seats) |
 | Both `[watchdog]` | `interval_minutes` (defaults to 30) |
 | Both `[budget]` | `enabled`, `pacing` (`"linear"`), `remaining_at_reset`, `max_concurrent`, `prefer_warm_seats`, `auto_redeem_reset` (`false`) |
 
 Project policy values take precedence over factory values. Use `${name}` in templates for a `[paths]` binding or a required seat parameter. Seat grants for skills, capabilities, paths, and hosted search can narrow the template. TOML model overrides follow the template's `models` allowlist or configured `model`, and `effort` is limited by `max_effort`. Use Inbox to view or change a seat's effective model, provider, and effort. Older `[tasks]` settings and `[watchdog].enabled` are accepted for compatibility and ignored. [Inbox model settings](operations.md#inbox-controls)
 
-The capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, `bench`, `bench_shell`, and `environment_setup`. `build` enables the native shell. Repository-wide `read = ["."]` is available through the text tools on seats without a native shell, as in the stock Architect template. Text tools exclude protected paths, the active configuration files, and symlinks.
+The capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `image_generation`, `git_commit`, `bench`, `bench_shell`, and `environment_setup`. `build` enables the native shell. Repository-wide `read = ["."]` is available through the text tools on seats without a native shell, as in the stock Architect template. Text tools exclude protected paths, the active configuration files, and symlinks.
 
 ### Inbox and coordination
 
@@ -59,6 +59,21 @@ The stock factory covers planning and coordination through Strategist and Projec
 | `environment` | Shared development tools | `documentation` and exact download hosts in `network_domains` |
 
 The [host setup reference](operations.md#optional-host-setups) covers toolchains, bench access, and containers.
+
+### Image generation for selected seats
+
+Allow `image_generation` in the seat's template capabilities, then set `image_generation = true` on the individual seat. The stock `documentation` template already allows the capability. For example, edit the existing Documentation seat in `project.toml` to include the opt-in.
+
+```toml
+[seats.documentation]
+template = "documentation"
+documentation_path = "docs"
+image_generation = true
+```
+
+TinyRig enables Codex's native image tool for opted-in cloud seats when the service uses its existing ChatGPT login. The account and model must support image generation. It uses Codex allowance, and local inference or API-key seats run with image generation off. [OpenAI's image generation guide](https://learn.chatgpt.com/docs/image-generation)
+
+A seat with `file_write` can use `tinyrig_image_save` to copy a PNG from its current Codex conversation to a path inside its writable directories. It can then reference the saved file in its documentation or report. This works with the text tools and keeps the existing shell and file permissions. After changing the config, validate and restart the service. Start a fresh session for an existing seat to give it the updated tool catalogue.
 
 ## Inspect seat instructions and access
 

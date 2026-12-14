@@ -14,7 +14,17 @@ class CaptureProvider(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if not self.path.endswith(('/responses', '/images/generations')):
+            self.send_error(404)
+            return
         payload = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        if self.path.endswith('/images/generations') and self.server.image_response is not None:
+            self.server.image_requests.append((payload, self.headers.get('Authorization')))
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(self.server.image_response).encode())
+            return
         self.server.captures.append(payload)
         n = len(self.server.captures)
         item = self.server.response_item(n) or {
@@ -51,22 +61,28 @@ def native_provider(monkeypatch):
         provider.captures = []
         provider.response_item = lambda _: None
         provider.requires_openai_auth = False
+        provider.image_response = None
+        provider.image_requests = []
         worker = threading.Thread(target=provider.serve_forever, daemon=True)
         worker.start()
         render = codex.render_config
 
         def isolated_test_config(cwd, seats, local_inference=None):
             port = provider.server_address[1]
-            return 'model_provider = "probe"\n' + render(cwd, seats, local_inference) + f'''
+            config = render(cwd, seats, local_inference)
+            if provider.image_response:
+                config = config.replace('[features]\n', '[features]\nenable_request_compression = false\n')
+            return (f'model_provider = "probe"\nchatgpt_base_url = "http://127.0.0.1:{port}/backend-api/"\n'
+                    + config + f'''
 [model_providers.probe]
-name = "TinyRig protocol capture"
+name = "{'OpenAI' if provider.image_response else 'TinyRig protocol capture'}"
 base_url = "http://127.0.0.1:{port}"
 wire_api = "responses"
 supports_websockets = false
 requires_openai_auth = {str(provider.requires_openai_auth).lower()}
 request_max_retries = 0
 stream_max_retries = 0
-'''
+''')
 
         monkeypatch.setattr(codex, 'render_config', isolated_test_config)
         try:

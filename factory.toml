@@ -190,7 +190,7 @@ precise diagram. Explain what each useful visual shows.
 """
 fragments = ["bounded_work"]
 skills = ["visual_communication"]
-capabilities = ["message", "task_read", "task_report", "file_read", "file_write"]
+capabilities = ["message", "task_read", "task_report", "file_read", "file_write", "image_generation"]
 read = ["${interfaces}", "${modules}", "${integration}", "${documentation}"]
 write = ["${documentation_path}"]
 effort = "low"

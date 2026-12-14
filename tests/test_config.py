@@ -160,6 +160,24 @@ capabilities = ["message", "file_write"]
     assert not seat.shell and not seat.read and not seat.skills
 
 
+def test_image_generation_is_an_explicit_cloud_seat_grant(config_files):
+    factory, project = config_files
+    opt_in = PROJECT.replace('[seats.alpha]', '[seats.alpha]\nimage_generation = true')
+    project.write_text(opt_in)
+    with pytest.raises(ValueError, match="requires the corresponding template capability"):
+        load(*config_files)
+    factory.write_text(FACTORY.replace('"file_write", "build"', '"file_write", "build", "image_generation"'))
+    compiled = load(*config_files)
+    assert compiled.inspect("alpha")["permissions"]["image_generation"]
+    assert not compiled.inspect("beta")["permissions"]["image_generation"]
+    factory.write_text(factory.read_text().replace('[templates.implementer]',
+                                                   '[templates.implementer]\nmodel = "local-test"'))
+    project.write_text(opt_in.replace('image_generation = true', 'image_generation = true\nlocal = true')
+                       + '\n[local_inference]\nurl = "http://127.0.0.1:39188/v1"\n')
+    with pytest.raises(ValueError, match="Disable Codex image generation for local seats"):
+        load(*config_files)
+
+
 @pytest.mark.parametrize(("old", "new", "error"), [
     ('factory_version = "1"', 'factory_version = "2"', "requires factory"),
     ('module = "modules/b"', 'module = "modules/a/tests"', "conflicting writable ownership"),

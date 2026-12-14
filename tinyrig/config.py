@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 
 CAPABILITIES = frozenset({
     "message", "task_read", "task_report", "task_manage",
-    "file_read", "file_write", "build", "web_search", "git_commit", "bench", "bench_shell", "environment_setup",
+    "file_read", "file_write", "build", "web_search", "image_generation", "git_commit", "bench", "bench_shell",
+    "environment_setup",
 })
 PROTECTED = frozenset({".git", ".codex", ".agents", ".aws", ".tinyrig"})
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
@@ -92,7 +93,7 @@ TEMPLATE_FIELDS = {
 }
 SEAT_FIELDS = {
     "template", "instructions", "skills", "capabilities", "read", "write",
-    "web_search", "model", "effort", "network_domains", "priority", "local",
+    "web_search", "image_generation", "model", "effort", "network_domains", "priority", "local",
 }
 
 
@@ -128,6 +129,7 @@ class SeatSpec:
     inbox_contact: bool = False
     priority: int = 0
     local: bool = False
+    image_generation: bool = False
 
     @property
     def shell(self) -> bool:
@@ -207,6 +209,7 @@ class Project:
                 "shell_network": bool(seat.network_domains),
                 "network_domains": list(seat.network_domains),
                 "web_search": seat.web_search,
+                "image_generation": seat.image_generation,
                 "approvals": "never",
             },
             "model": seat.model,
@@ -346,6 +349,9 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
     use_web = boolean(instance.get("web_search", web_allowed and "web_search" in capabilities), f"{label}.web_search")
     if use_web and not (web_allowed and "web_search" in capabilities):
         raise ValueError(f"{label}: web_search expands its template permissions")
+    image_generation = boolean(instance.get("image_generation", False), f"{label}.image_generation")
+    if image_generation and "image_generation" not in capabilities:
+        raise ValueError(f"{label}: image_generation requires the corresponding template capability")
     if "environment_setup" in capabilities and ("build" not in capabilities or grants["write"]):
         raise ValueError(f"{label}: environment setup requires a shell and cannot own repository writes")
     if "bench_shell" in capabilities and not {"build", "bench"} <= capabilities:
@@ -430,6 +436,7 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         text_only_root=repository if repository in grants["read"] else None, network_domains=domains,
         inbox_contact=inbox_contact,
         local=boolean(instance.get("local", False), f"{label}.local"),
+        image_generation=image_generation,
         priority=integer(instance.get("priority", default_priority), f"{label}.priority", -100, 100),
     )
 
@@ -483,6 +490,8 @@ def local_inference(definition, seats: dict[str, SeatSpec]) -> LocalInference | 
         raise ValueError("Local seats require an explicit model")
     if any(seat.web_search for seat in local):
         raise ValueError("Disable Codex web search for local seats")
+    if any(seat.image_generation for seat in local):
+        raise ValueError("Disable Codex image generation for local seats")
     models = {}
     for key, levels in table(options.get("models", {}), "local_inference.models").items():
         efforts = tuple(strings(levels, f"local model {key} reasoning levels"))

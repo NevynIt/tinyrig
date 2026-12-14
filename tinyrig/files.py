@@ -1,6 +1,7 @@
 """Small, scoped text tools for roles that do not need a shell."""
 
 import os
+import re
 import stat
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,6 +10,7 @@ from uuid import uuid4
 from .config import PROTECTED, Project, SeatSpec
 
 MAX_FILE = 64 * 1024
+MAX_IMAGE = 32 * 1024 * 1024
 DIRECTORY_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
 
@@ -94,6 +96,30 @@ def write_file(project: Project, seat: SeatSpec, path: str, content: str) -> dic
 def write_text(root: Path, relative: Path, content: str) -> dict:
     if not isinstance(content, str) or len(encoded := content.encode("utf-8")) > MAX_FILE:
         raise ValueError("File content must be UTF-8 text up to 64 KiB")
+    return write_bytes(root, relative, encoded)
+
+
+def save_image(project: Project, seat: SeatSpec, codex_home: Path, thread: str, filename: str, path: str) -> dict:
+    relative = file_path(project, seat, path, write=True)
+    if relative.suffix.lower() != ".png" or not re.fullmatch(r"[a-zA-Z0-9_-]+\.png", filename):
+        raise ValueError("Use a generated PNG filename and a writable repository path ending in .png")
+    if not isinstance(thread, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", thread):
+        raise ValueError("This seat has no active Codex conversation")
+    try:
+        with directory_fd(codex_home, ("generated_images", thread)) as directory:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(filename, flags, dir_fd=directory), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("Only regular generated image files can be saved")
+                content = stream.read(MAX_IMAGE + 1)
+    except OSError as exc:
+        raise ValueError(f"Cannot read generated image from this conversation: {exc.strerror}") from exc
+    if len(content) > MAX_IMAGE or not content.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Generated image must be a PNG up to 32 MiB")
+    return write_bytes(project.repository, relative, content)
+
+
+def write_bytes(root: Path, relative: Path, encoded: bytes) -> dict:
     try:
         with directory_fd(root, relative.parts[:-1]) as directory:
             mode = 0o644

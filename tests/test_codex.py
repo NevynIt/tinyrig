@@ -5,6 +5,8 @@ import json
 import os
 import shutil
 import tomllib
+from base64 import b64decode, urlsafe_b64encode
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +19,7 @@ def seat(name, **options):
     return SimpleNamespace(**{
         "name": name, "read": (), "write": (), "web_search": False, "text_only_root": None,
         "capabilities": frozenset(), "network_domains": (),
-        "shell": False, "model": None, "effort": None, "local": False,
+        "shell": False, "model": None, "effort": None, "local": False, "image_generation": False,
         "prompt": f"TinyRig replacement for {name}.", **options,
     })
 
@@ -56,6 +58,91 @@ def test_generated_codex_profile(tmp_path):
     assert profiles["tinyrig-read-manager"]["filesystem"] == {
         ":root": "deny", ":minimal": "read", str(cwd / "manager"): "read",
     }
+
+
+def test_image_generation_uses_the_cloud_chatgpt_thread_override(tmp_path):
+    artist = seat("artist", image_generation=True)
+    local = seat("local", local=True, image_generation=True)
+    reviewer = seat("reviewer")
+    seats = {spec.name: spec for spec in (artist, local, reviewer)}
+    inference = LocalInference("http://127.0.0.1:39188/v1", 4, 32768)
+    runtime = codex.CodexRuntime(tmp_path / "codex", tmp_path / "seats", seats, None, None,
+                                 local_inference=inference)
+    assert not runtime._thread_params(artist)["config"]["features"]["image_generation"]
+    runtime.auth_mode = "apiKey"
+    assert not runtime._thread_params(artist)["config"]["features"]["image_generation"]
+    runtime.auth_mode = "chatgpt"
+    assert runtime._thread_params(artist)["config"]["features"]["image_generation"]
+    assert not runtime._thread_params(local)["config"]["features"]["image_generation"]
+    assert not runtime._thread_params(reviewer)["config"]["features"]["image_generation"]
+    assert not tomllib.loads(codex.render_config(runtime.cwd, seats, inference))["features"]["image_generation"]
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TINYRIG_NATIVE_PROBE") or shutil.which("codex") is None,
+    reason="set TINYRIG_NATIVE_PROBE=1 to run the installed Codex against a local test provider",
+)
+def test_native_codex_generates_for_opted_in_seat_with_chatgpt_auth(tmp_path, native_provider, monkeypatch):
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLfsAAAAASUVORK5CYII="
+    native_provider.image_response = {"created": 1, "data": [{"b64_json": png}]}
+    native_provider.requires_openai_auth = True
+
+    def reply(index):
+        if index == 1:
+            return {"id": "fc_1", "type": "function_call", "name": "imagegen", "namespace": "image_gen",
+                    "call_id": "call_png", "arguments": '{"prompt":"A blue square"}', "status": "completed"}
+        return None
+
+    native_provider.response_item = reply
+    claims = {"email": "probe@example.test", "exp": int(datetime.now(UTC).timestamp()) + 3600,
+              "https://api.openai.com/auth": {"chatgpt_plan_type": "pro"}}
+    token = "eyJhbGciOiJub25lIn0." + urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".test"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("CODEX_REFRESH_TOKEN_URL_OVERRIDE",
+                       f"http://127.0.0.1:{native_provider.server_address[1]}/oauth/token")
+    artist = seat("artist", model="gpt-5.3-codex", image_generation=True)
+    reviewer = seat("reviewer", model="gpt-5.3-codex")
+    seats = {spec.name: spec for spec in (artist, reviewer)}
+
+    async def verify():
+        completed = asyncio.Queue()
+
+        def event(method, args):
+            if method == "turn/completed":
+                completed.put_nowait(args["turn"])
+
+        runtime = codex.CodexRuntime(tmp_path / "codex", tmp_path / "seats", seats, event, None)
+        runtime.home.mkdir(mode=0o700)
+        (runtime.home / "auth.json").write_text(json.dumps({
+            "auth_mode": "chatgpt", "last_refresh": datetime.now(UTC).isoformat(),
+            "tokens": {"id_token": token, "access_token": token, "refresh_token": "unused"},
+        }))
+        await runtime.open()
+        try:
+            assert runtime.auth_mode == "chatgpt"
+            thread = await runtime.start(artist, [], 1)
+            await runtime.turn(artist, thread, "Generate the test PNG.")
+            result = await asyncio.wait_for(completed.get(), 8)
+            assert result["status"] == "completed", result
+            assert (runtime.home / "generated_images" / thread / "call_png.png").read_bytes() == b64decode(png)
+            await runtime.close()
+            await runtime.open()
+            assert await runtime.resume(artist, thread) in {"idle", "notLoaded"}
+            await runtime.turn(artist, thread, "Continue the same conversation.")
+            assert (await asyncio.wait_for(completed.get(), 8))["status"] == "completed"
+            thread = await runtime.start(reviewer, [], 1)
+            await runtime.turn(reviewer, thread, "Describe a square.")
+            assert (await asyncio.wait_for(completed.get(), 8))["status"] == "completed"
+        finally:
+            await runtime.close()
+
+    asyncio.run(verify())
+    assert len(native_provider.image_requests) == 1
+    request, auth = native_provider.image_requests[0]
+    assert request["prompt"] == "A blue square" and auth == f"Bearer {token}"
+    assert len(native_provider.captures) == 4
+    for index, request in enumerate(native_provider.captures):
+        assert any(tool.get("name") == "image_gen" for tool in request["tools"]) == (index < 3)
 
 
 def test_environment_profile_limits_network_and_toolchain_writes(tmp_path):

@@ -1270,7 +1270,8 @@ class Engine:
         if settings is None or (seat.local and "local" not in settings):
             return seat
         local = settings.get("local", seat.local)
-        return replace(seat, **settings, web_search=seat.web_search and not local)
+        return replace(seat, **settings, web_search=seat.web_search and not local,
+                       image_generation=seat.image_generation and not local)
 
     def effective_seat(self, name):
         return self.model_selection(name, self.store.setting(f"seat.model:{name}"))
@@ -1515,6 +1516,12 @@ class Engine:
                 return files.read_file(self.project, self.project.seats[actor], args["path"])
             case "file.write":
                 return files.write_file(self.project, self.project.seats[actor], args["path"], args["content"])
+            case "image.save":
+                seat = self.effective_seat(actor)
+                if not operations.can_call(seat, op):
+                    raise ValueError("Image saving is unavailable to this seat")
+                return files.save_image(self.project, seat, self.state / "codex", self.seat(actor)["thread"],
+                                        args["filename"], args["path"])
             case "shared.list":
                 return files.list_entries(self.state / "shared", files.shared_path(args["path"], directory=True))
             case "shared.read":

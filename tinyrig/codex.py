@@ -24,7 +24,7 @@ _DISABLED_FEATURES = (
     "apps", "artifact", "auth_elicitation", "browser_use", "browser_use_external",
     "catalog_apps_instructions", "code_mode", "computer_use", "daemon_auto_start",
     "daybreak_program_propagation", "default_mode_request_user_input", "goals",
-    "hooks", "image_generation", "memories", "multi_agent_v2",
+    "hooks", "image_generation", "image_generation_animation", "memories", "multi_agent_v2",
     "plugins", "remote_plugin", "request_permissions_tool", "shell_snapshot",
     "shell_tool", "skill_mcp_dependency_install", "sleep_tool", "tool_suggest",
     "view_image", "wake_on_agent_messages",
@@ -280,7 +280,10 @@ class CodexRuntime:
             "approvalPolicy": "never",
             "config": {
                 "web_search": "live" if seat.web_search else "disabled",
-                "features": {"shell_tool": seat.shell},
+                "features": {
+                    "shell_tool": seat.shell,
+                    "image_generation": seat.image_generation and not seat.local and self.auth_mode == "chatgpt",
+                },
             },
         }
         if seat.model:
