@@ -37,7 +37,7 @@ def test_retires_maintenance_route_and_keeps_legacy_note(demo):
             await engine.dispatch("inbox.send", {"body": "Is the pipeline ready?"})
             await engine.step()
             with pytest.raises(ValueError, match="sender label"):
-                await native.call("strategist", "message.send", recipient="maintenance", body="A defect.")
+                await native.call("strategist", "send_seat_message", recipient="maintenance", body="A defect.")
             assert len(await engine.dispatch("maintenance.list", {})) == 1
         finally:
             await engine.close()
@@ -60,26 +60,26 @@ def test_strategist_maintains_standing_authorizations_in_its_own_words(demo):
             await engine.dispatch("message.send", {"recipient": "project_manager", "body": "Review the example."})
             await engine.step()
             assert "Keep operator notes." in native.active["strategist"].text
-            assert await native.call("strategist", "standing.source", id=human["id"]) == {
+            assert await native.call("strategist", "read_operator_message", id=human["id"]) == {
                 "id": human["id"], "body": decision,
             }
             with pytest.raises(ValueError, match="actual decision"):
-                await native.call("strategist", "standing.source", id=maintenance["id"])
+                await native.call("strategist", "read_operator_message", id=maintenance["id"])
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("project_manager", "standing.source", id=human["id"])
+                await native.call("project_manager", "read_operator_message", id=human["id"])
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("project_manager", "standing.set", body="A PM edit.")
+                await native.call("project_manager", "update_standing_authorizations", body="A PM edit.")
             paraphrase = "Keep operator notes.\nThe team can use the shared sample for the current objective."
-            updated = await native.call("strategist", "standing.set", body=paraphrase)
+            updated = await native.call("strategist", "update_standing_authorizations", body=paraphrase)
             assert updated["body"] == paraphrase
             assert (database.parent / FILENAME).stat().st_mode & 0o777 == 0o600
             await engine.dispatch("inbox.send", {"body": "Review the updated authorization."})
             await native.complete("strategist")
             assert updated["body"] in native.active["strategist"].text
-            assert (await native.call("project_manager", "standing.show"))["body"] == updated["body"]
+            assert (await native.call("project_manager", "read_standing_authorizations"))["body"] == updated["body"]
             with pytest.raises(ValueError, match="bytes"):
                 await engine.dispatch("standing.set", {"body": "é" * (MAX_BYTES // 2 + 1)})
-            retired = await native.call("strategist", "standing.set", body="Keep operator notes.")
+            retired = await native.call("strategist", "update_standing_authorizations", body="Keep operator notes.")
             assert retired["body"] == "Keep operator notes."
         finally:
             await engine.close()

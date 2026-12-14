@@ -11,6 +11,7 @@ import pytest
 
 from tinyrig.codex import CodexRuntime
 from tinyrig.config import SeatSpec
+from tinyrig.operations import native_tools
 
 
 SHELL_PROBE = '''
@@ -83,7 +84,8 @@ def test_native_shell_read_write_and_network(tmp_path, monkeypatch, native_provi
     auth_canary = '{"auth_mode":"apikey","OPENAI_API_KEY":"tinyrig-file-canary"}'
     seat = SeatSpec(
         name="builder", template="builder", prompt="Run the TinyRig sandbox diagnostic.",
-        capabilities=frozenset({"build"}), read=(shared.parent,), write=(owned,),
+        capabilities=frozenset({"message", "build", "file_read", "file_write"}),
+        read=(shared.parent,), write=(owned,),
         model="gpt-5.3-codex",
     )
 
@@ -119,7 +121,7 @@ def test_native_shell_read_write_and_network(tmp_path, monkeypatch, native_provi
             (tmp_path / "shared/tester").mkdir()
             (tmp_path / "shared/tester/fixture.elf").write_bytes(b"\x7fELF\0")
             auth.write_text(auth_canary, encoding="utf-8")
-            thread = await runtime.start(seat, [], 1)
+            thread = await runtime.start(seat, native_tools(seat), 1)
             for writable in (True, False):
                 turn_id = await runtime.turn(seat, thread, "Run the shell canaries", writable=writable)
                 result = await asyncio.wait_for(completed.get(), 15)
@@ -129,6 +131,9 @@ def test_native_shell_read_write_and_network(tmp_path, monkeypatch, native_provi
 
     asyncio.run(probe())
     assert len(native_provider.captures) == 4
+    tool_names = {tool.get("name") for tool in native_provider.captures[0]["tools"]}
+    assert {"exec_command", "write_stdin", "send_seat_message"} <= tool_names
+    assert tool_names.isdisjoint({"list_directory", "read_file", "write_file", "read_shared_file", "write_shared_file"})
     for n, writable in ((1, True), (3, False)):
         output = next(item["output"] for item in native_provider.captures[n]["input"]
                       if item.get("call_id") == f"call_{n}" and item["type"] == "function_call_output")

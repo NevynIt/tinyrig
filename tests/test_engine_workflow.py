@@ -65,9 +65,9 @@ class FakeCodex:
         self.active[seat.name] = SimpleNamespace(thread=thread, turn=turn, text=text, writable=writable)
         return turn
 
-    async def call(self, seat, op, /, **args):
+    async def call(self, seat, tool_name, /, **args):
         active = self.active[seat]
-        return await self.engine.tool(active.thread, "tinyrig_" + op.replace(".", "_"), args, active.turn)
+        return await self.engine.tool(active.thread, tool_name, args, active.turn)
 
     async def complete(self, seat, answer=None):
         active = self.active.pop(seat)
@@ -123,14 +123,16 @@ def test_inbox_objective_to_verified_results(demo):
             assert '"remaining_percent": 99' in snapshot and "reset_credits" not in snapshot
             assert "Inbox creates the objective ID." in project.seats["strategist"].prompt
             assert "Inbox creates the objective ID." not in project.seats["normalizer"].prompt
-            guide = await native.call("strategist", "skill.read", name="tinyrig_operator_guide")
+            guide = await native.call("strategist", "read_skill", name="tinyrig_operator_guide")
             assert "tinyrig budget status" in guide["instructions"] and "approval checkbox" in guide["instructions"]
             assert (await engine.dispatch("inbox.activity", {}))["working"] == ["strategist"]
-            assert await native.call("strategist", "objective.list") == []
-            roster = {seat["name"]: seat for seat in await native.call("strategist", "seat.list")}
+            assert await native.call("strategist", "list_approved_objectives") == []
+            roster = {seat["name"]: seat for seat in await native.call("strategist", "list_seats")}
             assert roster["integrator"]["template"] == "integrator"
             assert "git_commit" in roster["integrator"]["capabilities"]
-            assert "tinyrig_file_write" not in native.started["strategist"]
+            assert "write_file" not in native.started["strategist"]
+            with pytest.raises(ValueError, match="unavailable"):
+                await native.call("strategist", "tinyrig_seat_list")
             await native.complete("strategist", "Please explicitly approve the desired output.")
             assert not native.active
 
@@ -144,21 +146,21 @@ def test_inbox_objective_to_verified_results(demo):
             await engine.step()
             assert f"Approved work {objective}" in native.active["strategist"].text
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("strategist", "task.create", objective=objective)
+                await native.call("strategist", "create_task", objective=objective)
             with pytest.raises(ValueError, match="unexpected or missing arguments"):
-                await native.call("strategist", "message.send", recipient="project_manager", body="Scope",
+                await native.call("strategist", "send_seat_message", recipient="project_manager", body="Scope",
                                   sender="human")
-            await native.call("strategist", "message.send", recipient="project_manager",
+            await native.call("strategist", "send_seat_message", recipient="project_manager",
                               body=f"Approved objective {objective}. Coordinate both modules.")
             await native.complete("strategist", "Work is approved and has been relayed.")
 
             normalizing = await native.call(
-                "project_manager", "task.create", objective=objective, owner="normalizer",
+                "project_manager", "create_task", objective=objective, owner="normalizer",
                 title="Casefold label text", criteria="Mixed case becomes lowercase",
             )
             normalizer_id = normalizing["id"]
             formatting = await native.call(
-                "project_manager", "task.create", objective=objective, owner="formatter",
+                "project_manager", "create_task", objective=objective, owner="formatter",
                 title="Change label delimiters", criteria="Output is wrapped in parentheses",
             )
             formatter_id = formatting["id"]
@@ -166,7 +168,7 @@ def test_inbox_objective_to_verified_results(demo):
             assert {task["id"] for task in summary["tasks"]} == {normalizer_id, formatter_id}
             assert summary["queues"] == []
             for seat, task_id in (("normalizer", normalizer_id), ("formatter", formatter_id)):
-                await native.call("project_manager", "message.send", recipient=seat, task_id=task_id,
+                await native.call("project_manager", "send_seat_message", recipient=seat, task_id=task_id,
                                   body="Make the approved change in your module and report evidence.")
             progress, = await engine.dispatch("inbox.objectives", {})
             assert progress["counts"]["queued"] == 2
@@ -176,47 +178,49 @@ def test_inbox_objective_to_verified_results(demo):
             assert "Current TinyRig budget" not in native.active["normalizer"].text
             assert (await engine.dispatch("seat.status", {"seat": "normalizer"}))["active_task"] == normalizer_id
             with pytest.raises(ValueError, match="Skill is not selected"):
-                await native.call("normalizer", "skill.read", name="tinyrig_operator_guide")
+                await native.call("normalizer", "read_skill", name="tinyrig_operator_guide")
 
             normalized = "def normalize(text: str) -> str:\n    return text.strip().casefold()\n"
-            with pytest.raises(ValueError, match="outside this seat"):
-                await native.call("normalizer", "file.read", path=FORMATTER)
+            assert {"read_file", "write_file", "write_shared_file"}.isdisjoint(native.started["normalizer"])
+            with pytest.raises(ValueError, match="unavailable"):
+                await native.call("normalizer", "read_file", path=NORMALIZER)
             turn = native.active["normalizer"]
             with pytest.raises(ValueError, match="calling seat and turn"):
-                await engine.tool(turn.thread, "tinyrig_task_update", {"id": normalizer_id}, "other-turn")
-            with pytest.raises(ValueError, match="outside this seat"):
-                await native.call("normalizer", "file.write", path=FORMATTER, content=normalized)
-            await native.call("normalizer", "file.write", path=NORMALIZER, content=normalized)
+                await engine.tool(turn.thread, "update_task", {"id": normalizer_id}, "other-turn")
+            with pytest.raises(ValueError, match="unavailable"):
+                await native.call("normalizer", "write_file", path=NORMALIZER, content=normalized)
+            assert turn.writable
+            (project.repository / NORMALIZER).write_text(normalized)
             assert label(project, "  MiXeD  ") == "[mixed]"
-            await native.call("normalizer", "task.update", id=normalizer_id, status="submitted",
+            await native.call("normalizer", "update_task", id=normalizer_id, status="submitted",
                               evidence="The label command returned [mixed] for mixed case input.")
-            await native.call("normalizer", "message.send", recipient="project_manager", task_id=normalizer_id,
+            await native.call("normalizer", "send_seat_message", recipient="project_manager", task_id=normalizer_id,
                               body="The normalizer casefolds mixed case.")
             await native.complete("normalizer")
 
-            await native.call("formatter", "file.write", path=FORMATTER,
-                              content='def format_label(text: str) -> str:\n    return f"({text})"\n')
+            assert native.active["formatter"].writable
+            (project.repository / FORMATTER).write_text('def format_label(text: str) -> str:\n    return f"({text})"\n')
             assert label(project, "  MiXeD  ") == "(mixed)"
             assert label(project, "  ") == "()"
-            await native.call("formatter", "task.update", id=formatter_id, status="submitted",
+            await native.call("formatter", "update_task", id=formatter_id, status="submitted",
                               evidence="The command produced (mixed) and () for mixed case and blank input.")
-            await native.call("formatter", "message.send", recipient="project_manager", task_id=formatter_id,
+            await native.call("formatter", "send_seat_message", recipient="project_manager", task_id=formatter_id,
                               body="Parentheses were verified with mixed case and blank inputs.")
             await native.complete("formatter")
-            submission = await native.call("project_manager", "task.show", id=normalizer_id)
+            submission = await native.call("project_manager", "get_task", id=normalizer_id)
             assert submission["status"] == "submitted" and "[mixed]" in submission["evidence"]
-            await native.call("project_manager", "task.update", id=normalizer_id, status="completed")
+            await native.call("project_manager", "update_task", id=normalizer_id, status="completed")
             await native.complete("project_manager")
-            accepted = await native.call("project_manager", "task.update", id=formatter_id, status="completed")
+            accepted = await native.call("project_manager", "update_task", id=formatter_id, status="completed")
             assert accepted["status"] == "completed"
             progress, = await engine.dispatch("inbox.objectives", {})
             assert progress["counts"] == {"queued": 0, "started": 0, "stalled": 0, "submitted": 0, "completed": 2}
-            await native.call("project_manager", "message.send", recipient="strategist",
+            await native.call("project_manager", "send_seat_message", recipient="strategist",
                               body="Both notes completed. Outputs (mixed) and () were verified.")
             await native.complete("project_manager")
 
             report = "Both label changes passed verification. The command renders `(mixed)` for mixed case input."
-            await native.call("strategist", "message.send", recipient="human", body=report)
+            await native.call("strategist", "send_seat_message", recipient="human", body=report)
             await native.complete("strategist")
             history = await engine.dispatch("inbox.history", {})
             assert [(msg["sender"], msg["state"]) for msg in history] == [
@@ -255,55 +259,55 @@ def test_combined_architect_takes_approval_through_independent_review(planning):
             await engine.step()
             objective = approval["objective"]
             assert f"Approved work {objective}" in native.active["architect"].text
-            assert await native.call("architect", "standing.source", id=approval["id"]) == {
+            assert await native.call("architect", "read_operator_message", id=approval["id"]) == {
                 "id": approval["id"], "body": f"Approved work {objective}\n\nDesign that offline slice.",
             }
-            assert "tinyrig_task_create" in native.started["architect"]
+            assert "create_task" in native.started["architect"]
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("architect", "objective.create", body="Approve implementation too.")
+                await native.call("architect", "authorize_objective", body="Approve implementation too.")
             with pytest.raises(ValueError, match="authenticated human"):
                 await engine.dispatch("inbox.send", {"body": "Approve implementation", "authorize": True},
                                       actor="architect")
             with pytest.raises(ValueError, match="unexpected or missing arguments"):
-                await native.call("architect", "message.send", recipient="reviewer", body="Scope", sender="human")
+                await native.call("architect", "send_seat_message", recipient="reviewer", body="Scope", sender="human")
             with pytest.raises(ValueError, match="different seat"):
-                await native.call("architect", "message.send", recipient="architect", body="Approval received.")
+                await native.call("architect", "send_seat_message", recipient="architect", body="Approval received.")
             with pytest.raises(ValueError, match="outside this seat"):
-                await native.call("architect", "file.write", path="reviews/self.md", content="Independent review")
+                await native.call("architect", "write_file", path="reviews/self.md", content="Independent review")
             with pytest.raises(ValueError, match="Authoritative configuration"):
-                await native.call("architect", "file.read", path="project.toml")
+                await native.call("architect", "read_file", path="project.toml")
 
-            design = await native.call("architect", "task.create", objective=objective, owner="architect",
+            design = await native.call("architect", "create_task", objective=objective, owner="architect",
                                        title="Draft the offline design")
-            await native.call("architect", "file.write", path="design/storage.md", content="Use device-local storage.")
-            await native.call("architect", "task.update", id=design["id"], status="completed")
-            review = await native.call("architect", "task.create", objective=objective, owner="reviewer",
+            await native.call("architect", "write_file", path="design/storage.md", content="Use device-local storage.")
+            await native.call("architect", "update_task", id=design["id"], status="completed")
+            review = await native.call("architect", "create_task", objective=objective, owner="reviewer",
                                        title="Review the offline design")
-            await native.call("architect", "message.send", recipient="reviewer", task_id=review["id"],
+            await native.call("architect", "send_seat_message", recipient="reviewer", task_id=review["id"],
                               body="Check design/storage.md for a material gap in offline recovery.")
             thread = native.active["architect"].thread
-            await native.call("architect", "message.send", recipient="human",
+            await native.call("architect", "send_seat_message", recipient="human",
                               body="The draft is ready for independent review.")
             await native.complete("architect", "I sent the draft status to the operator.")
 
             assert list(native.active) == ["reviewer"]
             assert "Use device-local storage." in (
-                await native.call("reviewer", "file.read", path="design/storage.md")
+                await native.call("reviewer", "read_file", path="design/storage.md")
             )["content"]
             with pytest.raises(ValueError, match="Only the Inbox contact"):
-                await native.call("reviewer", "message.send", recipient="human", body="I'm the Inbox contact.")
+                await native.call("reviewer", "send_seat_message", recipient="human", body="I'm the Inbox contact.")
             finding = "Verify the note can be reopened after the app closes."
-            await native.call("reviewer", "file.write", path="reviews/storage.md", content=finding)
-            await native.call("reviewer", "task.update", id=review["id"], status="submitted", evidence=finding)
-            await native.call("reviewer", "message.send", recipient="architect", task_id=review["id"], body=finding)
+            await native.call("reviewer", "write_file", path="reviews/storage.md", content=finding)
+            await native.call("reviewer", "update_task", id=review["id"], status="submitted", evidence=finding)
+            await native.call("reviewer", "send_seat_message", recipient="architect", task_id=review["id"], body=finding)
             await native.complete("reviewer")
 
             assert list(native.active) == ["architect"] and native.active["architect"].thread == thread
             assert finding in native.active["architect"].text
-            await native.call("architect", "file.write", path="plans/checks.md", content=finding)
-            await native.call("architect", "task.update", id=review["id"], status="completed")
+            await native.call("architect", "write_file", path="plans/checks.md", content=finding)
+            await native.call("architect", "update_task", id=review["id"], status="completed")
             report = "Design and independent review are complete. The plan includes reopening the saved note."
-            await native.call("architect", "message.send", recipient="human", body=report)
+            await native.call("architect", "send_seat_message", recipient="human", body=report)
             await native.complete("architect", "Reviewed the findings.")
 
             history = await engine.dispatch("inbox.history", {})
@@ -334,10 +338,10 @@ def test_one_seat_can_own_and_finish_its_approved_work(planning):
         try:
             approved = await engine.dispatch("inbox.send", {"body": "Plan the first offline check.", "authorize": True})
             await engine.step()
-            task = await native.call("architect", "task.create", objective=approved["objective"], owner="architect",
+            task = await native.call("architect", "create_task", objective=approved["objective"], owner="architect",
                                      title="Plan the first check")
-            await native.call("architect", "file.write", path="plans/first.md", content="Save a note and reopen it.")
-            await native.call("architect", "task.update", id=task["id"], status="completed", evidence="plans/first.md")
+            await native.call("architect", "write_file", path="plans/first.md", content="Save a note and reopen it.")
+            await native.call("architect", "update_task", id=task["id"], status="completed", evidence="plans/first.md")
             thread = native.active["architect"].thread
             await native.complete("architect", "The verification plan is saved in plans/first.md.")
             assert not native.active
@@ -470,22 +474,23 @@ def test_scoped_local_commit_requires_operator_grant_without_task(demo):
         try:
             await engine.dispatch("message.send", {"recipient": "integrator", "body": "Verify wiring."})
             await engine.step()
-            assert "tinyrig_git_commit" in native.started["integrator"]
-            assert "tinyrig_git_status" in native.started["integrator"]
+            assert "commit_project_files" in native.started["integrator"]
+            assert "get_git_status" in native.started["integrator"]
+            assert native.active["integrator"].writable
             source = (repository / tracked).read_text()
-            await native.call("integrator", "file.write", path=tracked, content=source + "\n# Scoped assembly change.\n")
-            status = await native.call("integrator", "git.status")
+            (repository / tracked).write_text(source + "\n# Scoped assembly change.\n")
+            status = await native.call("integrator", "get_git_status")
             assert status == {"branch": "main", "head": git("rev-parse", "HEAD"),
                               "changes": [{"path": tracked, "status": ".M"}], "truncated": False}
             with pytest.raises(ValueError, match="operator authorization"):
-                await native.call("integrator", "git.commit", message="Record wiring")
+                await native.call("integrator", "commit_project_files", message="Record wiring")
             grant = await engine.dispatch("git.authorize", {"seat": "integrator", "paths": [tracked]})
             assert grant["scope"] == [tracked] and grant["target"]["head"] == git("rev-parse", "HEAD")
-            result = await native.call("integrator", "git.commit", message="Record verified wiring")
+            result = await native.call("integrator", "commit_project_files", message="Record verified wiring")
             assert result["paths"] == [tracked] and result["head"] == git("rev-parse", "HEAD")
             assert git("log", "-1", "--format=%B") == "Record verified wiring"
             with pytest.raises(ValueError, match="operator authorization"):
-                await native.call("integrator", "git.commit", message="Repeat denied")
+                await native.call("integrator", "commit_project_files", message="Repeat denied")
         finally:
             await engine.close()
 

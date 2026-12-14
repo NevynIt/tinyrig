@@ -26,20 +26,20 @@ def test_shell_free_seats_can_share_text_and_clean_their_own_folder(tmp_path):
             await engine.step()
             path = "strategist/decision.md"
             body = "Use the existing public interface."
-            await native.call("strategist", "shared.write", path=path, content=body)
-            assert (await native.call("project_manager", "shared.list", path="."))["entries"] == ["strategist/"]
-            assert (await native.call("project_manager", "shared.read", path=path))["content"] == body
+            await native.call("strategist", "write_shared_file", path=path, content=body)
+            assert (await native.call("project_manager", "list_shared_directory", path="."))["entries"] == ["strategist/"]
+            assert (await native.call("project_manager", "read_shared_file", path=path))["content"] == body
             with pytest.raises(ValueError, match="owning seat"):
-                await native.call("project_manager", "shared.remove", path=path)
+                await native.call("project_manager", "remove_shared_file", path=path)
             with pytest.raises(ValueError, match="owning seat"):
-                await native.call("project_manager", "shared.write", path=path, content="Other")
+                await native.call("project_manager", "write_shared_file", path=path, content="Other")
             with pytest.raises(ValueError, match="relative"):
-                await native.call("strategist", "shared.write", path="strategist/../private.md", content=body)
+                await native.call("strategist", "write_shared_file", path="strategist/../private.md", content=body)
             (tmp_path / "shared/strategist/link.md").symlink_to(repo / "README.md")
             with pytest.raises(ValueError, match="Cannot read"):
-                await native.call("project_manager", "shared.read", path="strategist/link.md")
-            await native.call("strategist", "shared.remove", path=path)
-            assert (await native.call("project_manager", "shared.list", path="strategist"))["entries"] == []
+                await native.call("project_manager", "read_shared_file", path="strategist/link.md")
+            await native.call("strategist", "remove_shared_file", path=path)
+            assert (await native.call("project_manager", "list_shared_directory", path="strategist"))["entries"] == []
         finally:
             await engine.close()
 
@@ -63,7 +63,7 @@ def test_image_seat_saves_only_its_generated_png_to_its_writable_directory(tmp_p
             for name in ("strategist", "documentation"):
                 await engine.dispatch("message.send", {"recipient": name, "body": "Review the illustration."})
             await engine.step()
-            assert "tinyrig_image_save" in native.started["documentation"]
+            assert "save_generated_image" in native.started["documentation"]
             assert not project.seats["documentation"].shell
             native_image_root = tmp_path / "codex" / "generated_images"
             thread = native_image_root / native.active["documentation"].thread
@@ -75,15 +75,15 @@ def test_image_seat_saves_only_its_generated_png_to_its_writable_directory(tmp_p
             (thread / "link.png").symlink_to(other_thread / "other.png")
             for filename in ("other.png", "link.png"):
                 with pytest.raises(ValueError, match="Cannot read generated image"):
-                    await native.call("documentation", "image.save", filename=filename, path="docs/asset.png")
+                    await native.call("documentation", "save_generated_image", filename=filename, path="docs/asset.png")
             with pytest.raises(ValueError, match="generated PNG filename"):
-                await native.call("documentation", "image.save", filename="../strategist-1/other.png",
+                await native.call("documentation", "save_generated_image", filename="../strategist-1/other.png",
                                   path="docs/asset.png")
             with pytest.raises(ValueError, match="outside this seat"):
-                await native.call("documentation", "image.save", filename="own.png", path="modules/asset.png")
+                await native.call("documentation", "save_generated_image", filename="own.png", path="modules/asset.png")
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("strategist", "image.save", filename="other.png", path="docs/asset.png")
-            assert await native.call("documentation", "image.save", filename="own.png", path="docs/asset.png") == {
+                await native.call("strategist", "save_generated_image", filename="other.png", path="docs/asset.png")
+            assert await native.call("documentation", "save_generated_image", filename="own.png", path="docs/asset.png") == {
                 "path": "docs/asset.png", "bytes": len(png),
             }
             assert (repo / "docs/asset.png").read_bytes() == png

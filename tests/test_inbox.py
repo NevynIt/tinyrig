@@ -42,8 +42,8 @@ def test_maintenance_update_has_its_own_inbox_and_seat_identity(tmp_path):
             assert "from human" in turn.text and "from maintenance" in turn.text
             assert "Only the controlling human" in turn.text
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("strategist", "maintenance.send", body="Impersonation attempt.")
-            objectives = await native.call("strategist", "objective.list")
+                await native.call("strategist", "send_maintenance_update", body="Impersonation attempt.")
+            objectives = await native.call("strategist", "list_approved_objectives")
             assert [record["body"] for record in objectives] == ["Review the labels."]
         finally:
             await engine.close()

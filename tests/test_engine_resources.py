@@ -504,7 +504,7 @@ def test_inbox_distinguishes_paused_work_from_active_turns_and_seat_errors(tmp_p
             task = await created_task(engine)
             await engine.step()
             _, formatter, turn, _, _ = runtime.turns[-1]
-            await engine.tool(formatter, "tinyrig_task_update", {"id": task, "status": "started"}, turn)
+            await engine.tool(formatter, "update_task", {"id": task, "status": "started"}, turn)
             running, = (await engine.dispatch("inbox.task_summary", {}))["tasks"]
             assert running["activity"] == "running"
             await runtime.complete(formatter, turn)
@@ -603,7 +603,7 @@ def test_rotation_preserves_queued_messages_and_switches_only_on_success(tmp_pat
             task = await created_task(engine)
             await engine.step()
             _, thread, turn, _, _ = runtime.turns[-1]
-            await engine.tool(thread, "tinyrig_task_update", {"id": task, "status": "started"}, turn)
+            await engine.tool(thread, "update_task", {"id": task, "status": "started"}, turn)
             engine.emit("thread/tokenUsage/updated", {
                 "threadId": thread,
                 "tokenUsage": {"last": {"totalTokens": 95}, "total": {"totalTokens": 5000}, "modelContextWindow": 100},
@@ -625,7 +625,7 @@ def test_rotation_preserves_queued_messages_and_switches_only_on_success(tmp_pat
             data = dict.fromkeys(HANDOVER_FIELDS, "")
             data["knowledge"] = "Formatter owns display wrappers."
             data["references"] = task
-            await engine.tool(thread, "tinyrig_context_handover", data, handover[2])
+            await engine.tool(thread, "submit_handover", data, handover[2])
             await runtime.complete(thread, handover[2])
             await engine.step()
             successor = next(entry for entry in reversed(runtime.turns) if entry[0] == "formatter")
@@ -640,7 +640,7 @@ def test_rotation_preserves_queued_messages_and_switches_only_on_success(tmp_pat
             assert runtime.archives == [thread]
             assert (await engine.dispatch("task.show", {"id": task}))["status"] == "started"
             with pytest.raises(ValueError, match="unavailable"):
-                await engine.tool(thread, "tinyrig_message_send", {"recipient": "strategist", "body": "old"}, handover[2])
+                await engine.tool(thread, "send_seat_message", {"recipient": "strategist", "body": "old"}, handover[2])
         finally:
             await engine.close()
 
@@ -682,7 +682,7 @@ def test_model_provider_changes_use_a_handoff_and_the_correct_slots(tmp_path):
             await engine.step()
             handover = runtime.turns[-1]
             assert handover[1] == old and runtime.selection[0] is False
-            await engine.tool(old, "tinyrig_context_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), handover[2])
+            await engine.tool(old, "submit_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), handover[2])
             await engine.dispatch("budget.pause", {})
             await runtime.complete(old, handover[2])
             await engine.step()
@@ -692,7 +692,7 @@ def test_model_provider_changes_use_a_handoff_and_the_correct_slots(tmp_path):
             await runtime.complete(new[1], new[2])
             await engine.step()
             _, thread, turn, *_ = await wake(engine, runtime, "formatter")
-            listing = await engine.tool(thread, "tinyrig_seat_list", {}, turn)
+            listing = await engine.tool(thread, "list_seats", {}, turn)
             seat = next(row for row in listing if row["name"] == "formatter")
             assert (seat["provider"], seat["model"], seat["effort"]) == ("local", "qwen4-local", "high")
             assert old in runtime.archives
@@ -702,7 +702,7 @@ def test_model_provider_changes_use_a_handoff_and_the_correct_slots(tmp_path):
             await engine.step()
             handover = runtime.turns[-1]
             assert runtime.selection[0] is True and handover[1] == thread
-            await engine.tool(thread, "tinyrig_context_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), handover[2])
+            await engine.tool(thread, "submit_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), handover[2])
             await runtime.complete(thread, handover[2])
             await engine.step()
             assert (await engine.dispatch("seat.status", name))["rotation"] == "starting-successor"
@@ -773,7 +773,7 @@ def test_successor_failure_keeps_old_thread_handover_and_messages(tmp_path):
             await engine.dispatch("context.rotate", {"seat": "formatter"})
             await engine.step()
             _, old, turn, _, _ = runtime.turns[-1]
-            await engine.tool(old, "tinyrig_context_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), turn)
+            await engine.tool(old, "submit_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), turn)
             message = await engine.dispatch("message.send", {"recipient": "formatter", "body": "For the logical seat."})
             await runtime.complete(old, turn)
             runtime.failure = CodexError("Start was rejected", -32600)
@@ -862,7 +862,7 @@ def test_restart_continues_rotation_when_handover_is_already_saved(tmp_path):
             await engine.dispatch("context.rotate", {"seat": "formatter"})
             await engine.step()
             _, old, turn, _, _ = runtime.turns[-1]
-            await engine.tool(old, "tinyrig_context_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), turn)
+            await engine.tool(old, "submit_handover", dict.fromkeys(HANDOVER_FIELDS, "Saved"), turn)
             # Pause delivery at a hard limit so the outgoing turn can finalize without starting a successor.
             with engine.db:
                 engine.store.save_setting("allowance", {

@@ -35,7 +35,7 @@ def test_cli_validates_offline_and_maps_structured_options(tmp_path, monkeypatch
     assert cli.main(["inspect", "integrator", "--factory", str(FACTORY), "--project", str(PROJECT)]) == 0
     compiled = json.loads(capsys.readouterr().out)
     assert compiled["prompt_layers"][0]["source"] == "factory.templates.integrator.base_prompt"
-    assert "tinyrig_git_commit" in {tool["name"] for tool in compiled["tools"]}
+    assert "commit_project_files" in {tool["name"] for tool in compiled["tools"]}
 
     def request(state, op, args):
         assert state == tmp_path

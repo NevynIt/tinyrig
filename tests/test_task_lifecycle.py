@@ -24,9 +24,9 @@ def test_obsolete_and_failed_notes_keep_evidence_without_cancelling_messages(dem
             })
             await engine.dispatch("message.send", {"recipient": "project_manager", "body": "Update the notes."})
             await engine.step()
-            await native.call("builder", "task.update", id=original, status="submitted", evidence="A verified negative.")
-            await native.call("project_manager", "task.update", id=original, status="failed", reason="Unsuccessful.")
-            await native.call("project_manager", "task.update", id=replacement, status="obsolete", reason="Scope changed.")
+            await native.call("builder", "update_task", id=original, status="submitted", evidence="A verified negative.")
+            await native.call("project_manager", "update_task", id=original, status="failed", reason="Unsuccessful.")
+            await native.call("project_manager", "update_task", id=replacement, status="obsolete", reason="Scope changed.")
             assert (await engine.dispatch("inbox.activity", {}))["open_tasks"] == 0
             assert engine.store.message(first["id"])["state"] == "delivered"
             note = await engine.dispatch("task.show", {"id": original})
@@ -55,7 +55,7 @@ def test_recorded_pause_does_not_hold_a_peer_message(demo):
             await engine.step()
             assert native.active["formatter"].writable
             assert "Recorded pause" in native.active["formatter"].text
-            await native.call("formatter", "task.update", id=task, next_step="Read the draft.")
+            await native.call("formatter", "update_task", id=task, next_step="Read the draft.")
             assert (await engine.dispatch("task.show", {"id": task}))["next_step"] == "Read the draft."
         finally:
             await engine.close()

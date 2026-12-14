@@ -418,7 +418,8 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
         PromptLayer("tinyrig.seat_identity", f"Your logical seat is {name}. Project repository: {repository}."),
         PromptLayer("tinyrig.file_permissions", f"Readable directories: {readable}. Writable directories: {writable}."),
         *((PromptLayer("tinyrig.shell_workspace",
-                       "Use $TMPDIR for private shell scratch and $TINYRIG_TOOLCHAINS for shared tools."
+                       "Use native Codex tools for files and commands within your sandbox."
+                       " Use $TMPDIR for private shell scratch and $TINYRIG_TOOLCHAINS for shared tools."
                        " Shared seat folders are under $TINYRIG_SHARED."
                        " The shell starts in your seat workspace."),) if "build" in capabilities else ()),
         *((PromptLayer("tinyrig.environment_packages",

@@ -84,33 +84,33 @@ def test_host_command_is_scoped_to_its_seat_without_task(bench_project, tmp_path
             await engine.dispatch("message.send", {"recipient": "hardware_testing", "body": "Check the probe."})
             await engine.step()
             with pytest.raises(ValueError, match="unavailable"):
-                await native.call("architect", "bench.run", name="preflight")
-            assert (await native.call("hardware_testing", "bench.list"))[0]["name"] == "preflight"
-            inspected = await native.call("hardware_testing", "bench.inspect", name="preflight")
+                await native.call("architect", "run_bench_command", name="preflight")
+            assert (await native.call("hardware_testing", "list_bench_commands"))[0]["name"] == "preflight"
+            inspected = await native.call("hardware_testing", "inspect_bench_command", name="preflight")
             assert tuple(inspected["argv"]) == tuple(command)
             assert inspected["sources"][str(review)] == review.read_text()
             with pytest.raises(ValueError, match="unexpected"):
-                await native.call("hardware_testing", "bench.run", name="preflight", argv=[])
+                await native.call("hardware_testing", "run_bench_command", name="preflight", argv=[])
             with pytest.raises(ValueError, match="Unknown"):
-                await native.call("hardware_testing", "bench.run", name="missing")
+                await native.call("hardware_testing", "run_bench_command", name="missing")
             with pytest.raises(ValueError, match="legacy task restriction"):
-                await native.call("hardware_testing", "bench.run", name="program")
-            result = await native.call("hardware_testing", "bench.run", name="preflight")
+                await native.call("hardware_testing", "run_bench_command", name="program")
+            result = await native.call("hardware_testing", "run_bench_command", name="preflight")
             assert result == {"exit_code": 0, "output": "bench ok\n", "timed_out": False, "truncated": False}
-            entries = await native.call("hardware_testing", "bench.list")
+            entries = await native.call("hardware_testing", "list_bench_commands")
             assert next(item for item in entries if item["name"] == "file-check")["accepts_shared_file"]
             with pytest.raises(ValueError, match="requires"):
-                await native.call("hardware_testing", "bench.run", name="file-check")
+                await native.call("hardware_testing", "run_bench_command", name="file-check")
             with pytest.raises(ValueError, match="does not accept"):
-                await native.call("hardware_testing", "bench.run", name="preflight",
+                await native.call("hardware_testing", "run_bench_command", name="preflight",
                                   shared_file="builder/fixture.txt")
             with pytest.raises(ValueError, match="relative"):
-                await native.call("hardware_testing", "bench.run", name="file-check",
+                await native.call("hardware_testing", "run_bench_command", name="file-check",
                                   shared_file="builder/../../bench.toml")
             with pytest.raises(OSError):
-                await native.call("hardware_testing", "bench.run", name="file-check",
+                await native.call("hardware_testing", "run_bench_command", name="file-check",
                                   shared_file="builder/outside.txt")
-            result = await native.call("hardware_testing", "bench.run", name="file-check",
+            result = await native.call("hardware_testing", "run_bench_command", name="file-check",
                                        shared_file="builder/fixture.txt")
             assert result["exit_code"] == 0 and result["output"] == "builder output\n"
             assert not await engine.dispatch("task.list", {})

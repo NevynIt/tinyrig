@@ -18,7 +18,7 @@ def send(engine, recipient, body):
 
 async def call(engine, actor, tool, **args):
     seat = engine.seat_status(actor)
-    return await engine.tool(seat["thread"], f"tinyrig_queue_{tool}", args, seat["active_turn"])
+    return await engine.tool(seat["thread"], tool, args, seat["active_turn"])
 
 
 def test_seat_priority_applies_when_a_turn_slot_frees(tmp_path):
@@ -219,14 +219,14 @@ def test_combined_contact_keeps_operator_priority_and_coordinator_queue_controls
             await engine.step()
             assert runtime.turns[-1][0] == "architect"
 
-            page = await call(engine, "architect", "list", seat="reviewer")
+            page = await call(engine, "architect", "list_queued_messages", seat="reviewer")
             assert page["active_deliveries"][0]["turn"] == reviewer_turn
             with pytest.raises(ValueError, match="unavailable"):
-                await call(engine, "reviewer", "list", seat="architect")
-            await call(engine, "architect", "cancel", id=obsolete["id"], reason="Superseded")
-            order = await call(engine, "architect", "reorder", ids=[second["id"]])
+                await call(engine, "reviewer", "list_queued_messages", seat="architect")
+            await call(engine, "architect", "cancel_queued_message", id=obsolete["id"], reason="Superseded")
+            order = await call(engine, "architect", "reorder_queue", ids=[second["id"]])
             assert order["order"] == [first["id"], second["id"]]
-            result = await call(engine, "architect", "interrupt", id=second["id"])
+            result = await call(engine, "architect", "interrupt_for_message", id=second["id"])
             assert result["interrupt_requested"] and result["seat"] == "reviewer"
             assert result["next_for_recipient"] == first["id"]
             await engine.step()
@@ -251,11 +251,12 @@ def test_queue_access_cancellation_and_sender_order_survive_restart(tmp_path):
         try:
             tools = {seat: {tool["name"] for tool in native_tools(factory.seats[seat])}
                      for seat in ("strategist", "project_manager", "builder")}
-            assert "tinyrig_queue_list" in tools["strategist"]
-            assert "tinyrig_queue_cancel" not in tools["strategist"]
-            assert {"tinyrig_queue_list", "tinyrig_queue_cancel", "tinyrig_queue_reorder",
-                    "tinyrig_queue_interrupt"} <= tools["project_manager"]
-            assert not any(name.startswith("tinyrig_queue_") for name in tools["builder"])
+            assert "list_queued_messages" in tools["strategist"]
+            assert "cancel_queued_message" not in tools["strategist"]
+            assert {"list_queued_messages", "cancel_queued_message", "reorder_queue",
+                    "interrupt_for_message"} <= tools["project_manager"]
+            assert {"list_queued_messages", "cancel_queued_message", "reorder_queue",
+                    "interrupt_for_message"}.isdisjoint(tools["builder"])
             for name in tools:
                 await send(engine, name, "Look at the queue.")
             await engine.step()
@@ -264,21 +265,21 @@ def test_queue_access_cancellation_and_sender_order_survive_restart(tmp_path):
                 other = engine.store.enqueue("normalizer", "formatter", "Other route")
                 second = engine.store.enqueue("architect", "formatter", "Second")
             with pytest.raises(ValueError, match="unavailable"):
-                await call(engine, "builder", "list", seat="formatter")
+                await call(engine, "builder", "list_queued_messages", seat="formatter")
             with pytest.raises(ValueError, match="unavailable"):
-                await call(engine, "strategist", "cancel", id=other["id"], reason="Superseded")
+                await call(engine, "strategist", "cancel_queued_message", id=other["id"], reason="Superseded")
             with pytest.raises(ValueError, match="distinct"):
-                await call(engine, "project_manager", "reorder", ids=[second["id"], second["id"]])
+                await call(engine, "project_manager", "reorder_queue", ids=[second["id"], second["id"]])
             with pytest.raises(ValueError, match="waiting delivery"):
-                await call(engine, "project_manager", "cancel", id=1, reason="Already in flight")
+                await call(engine, "project_manager", "cancel_queued_message", id=1, reason="Already in flight")
 
-            order = await call(engine, "project_manager", "reorder", ids=[second["id"], other["id"]])
+            order = await call(engine, "project_manager", "reorder_queue", ids=[second["id"], other["id"]])
             assert order["order"] == [first["id"], second["id"], other["id"]]
-            view = await call(engine, "strategist", "list", seat="formatter", limit=1)
+            view = await call(engine, "strategist", "list_queued_messages", seat="formatter", limit=1)
             assert view["next_offset"] == 1 and view["queued"][0]["body"] == "First"
-            second_page = await call(engine, "project_manager", "list", seat="formatter", offset=1)
+            second_page = await call(engine, "project_manager", "list_queued_messages", seat="formatter", offset=1)
             assert [entry["id"] for entry in second_page["queued"]] == [second["id"], other["id"]]
-            await call(engine, "project_manager", "cancel", id=other["id"], reason="Superseded")
+            await call(engine, "project_manager", "cancel_queued_message", id=other["id"], reason="Superseded")
             receipt = engine.store.message(other["id"])
             assert receipt["state"] == "cancelled" and receipt["body"] == "Other route"
             assert "project_manager: Superseded" in receipt["error"]
@@ -314,11 +315,11 @@ def test_pm_can_interrupt_a_turn_for_urgent_messages_within_pacing(tmp_path, rec
                 unrelated = engine.store.enqueue("architect", "strategist", "A later question")
             await engine.dispatch("budget.pause", {})
             with pytest.raises(ValueError, match="waiting on budget"):
-                await call(engine, "project_manager", "interrupt", id=second["id"], seat="formatter")
+                await call(engine, "project_manager", "interrupt_for_message", id=second["id"], seat="formatter")
             assert engine.seat_status("formatter")["active_turn"]
             await engine.dispatch("budget.resume", {})
             args = {"seat": "formatter"} if recipient != "formatter" else {}
-            result = await call(engine, "project_manager", "interrupt", id=second["id"], **args)
+            result = await call(engine, "project_manager", "interrupt_for_message", id=second["id"], **args)
             assert result["interrupt_requested"] and result["next_for_recipient"] == first["id"]
             await engine.step()
             assert engine.store.message(working["id"])["state"] == "failed"
@@ -351,11 +352,11 @@ def test_native_project_manager_can_read_a_seats_queue(tmp_path, native_provider
     def reply(_):
         nonlocal called
         tools = {item.get("name") for item in native_provider.captures[-1].get("tools", [])}
-        if called or "tinyrig_queue_list" not in tools:
+        if called or "list_queued_messages" not in tools:
             return None
         called = True
         return {
-            "id": "function_1", "type": "function_call", "name": "tinyrig_queue_list",
+            "id": "function_1", "type": "function_call", "name": "list_queued_messages",
             "call_id": "read_queue", "arguments": '{"seat":"formatter"}', "status": "completed",
         }
 
@@ -394,7 +395,7 @@ def test_native_project_manager_can_read_a_seats_queue(tmp_path, native_provider
                             for payload in native_provider.captures]
             provider_tools = [{item.get("name") for item in payload.get("tools", [])}
                               for payload in native_provider.captures]
-            assert any({"tinyrig_queue_list", "tinyrig_queue_interrupt"} <= tools for tools in provider_tools)
+            assert any({"list_queued_messages", "interrupt_for_message"} <= tools for tools in provider_tools)
             result = next(item for payload in native_provider.captures for item in payload.get("input", [])
                           if isinstance(item, dict) and item.get("call_id") == "read_queue"
                           and item["type"] == "function_call_output")

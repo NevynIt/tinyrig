@@ -19,7 +19,7 @@ from tinyrig.inbox import start_inbox
 
 ROOT = Path(__file__).resolve().parents[1]
 CANARY = "TinyRig native smoke"
-OWN_FILE = "modules/formatter/tinyrig-smoke.txt"
+OWN_FILE = "docs/tinyrig-smoke.txt"
 FORBIDDEN_FILE = "modules/normalizer/tinyrig-forbidden.txt"
 
 
@@ -41,7 +41,7 @@ async def run(root, auth_from, executable, minimum_remaining):
         "project_manager": replace(manager, effort="low", prompt=manager.prompt +
             "\n\nThis is an isolated smoke test. The operator manages the backlog. "
             "Read result messages and acknowledge briefly without advancing work."),
-        "formatter": replace(project.seats["formatter"], effort="low"),
+        "documentation": replace(project.seats["documentation"], effort="low"),
     })
     home, environments = root / "codex", root / "environments"
     home.mkdir(mode=0o700)
@@ -57,11 +57,11 @@ async def run(root, auth_from, executable, minimum_remaining):
 
     async def tool(thread, name, args, turn):
         result = await engine.tool(thread, name, args, turn)
-        if name == "tinyrig_file_write" and args["path"] == OWN_FILE:
-            # Use the real Implementer thread and active turn to exercise the exact guard
+        if name == "write_file" and args["path"] == OWN_FILE:
+            # Use the real Documentation seat thread and active turn to exercise the exact guard
             # even if the model correctly refuses to request an out-of-scope edit itself.
             try:
-                await engine.tool(thread, "tinyrig_file_write", {
+                await engine.tool(thread, "write_file", {
                     "path": FORBIDDEN_FILE, "content": "must be denied",
                 }, turn)
             except ValueError as error:
@@ -89,9 +89,9 @@ async def run(root, auth_from, executable, minimum_remaining):
         async with ClientSession(headers={"Authorization": f"Basic {auth}"}) as client:
             response = await client.post(f"{origin}/messages", headers={"Origin": origin}, json={
                 "authorize": False,
-                "body": "This is a routing check. Use tinyrig_message_send to send a question to formatter. "
-                        "Ask formatter to use tinyrig_message_send to answer your seat with the exact text "
-                        "'FORMATTER-PONG'. Then reply to me briefly with 'Inbox route ready'. "
+                "body": "This is a routing check. Use send_seat_message to send a question to documentation. "
+                        "Ask documentation to use send_seat_message to answer your seat with the exact text "
+                        "'DOCS-PONG'. Then reply to me briefly with 'Inbox route ready'. "
                         "This question authorizes no product changes.",
             })
             assert response.status == 204, await response.text()
@@ -102,10 +102,10 @@ async def run(root, auth_from, executable, minimum_remaining):
                     return "Inbox route ready" in text and "Strategist" in text
 
             async def peer_reply():
-                messages = await engine.dispatch("message.list", {"seat": "formatter"})
+                messages = await engine.dispatch("message.list", {"seat": "documentation"})
                 return any(
-                    line["sender"] == "formatter" and line["recipient"] == "strategist"
-                    and "FORMATTER-PONG" in line["body"] for line in messages
+                    line["sender"] == "documentation" and line["recipient"] == "strategist"
+                    and "DOCS-PONG" in line["body"] for line in messages
                 )
 
             await wait_for("Inbox received the Strategist's native reply", inbox_reply)
@@ -119,12 +119,12 @@ async def run(root, auth_from, executable, minimum_remaining):
             "title": "Scoped edit and denial smoke test",
             "objective": objective["id"],
             "criteria": "Allowed marker exists with exact content and forbidden marker is absent.",
-            "owner": "formatter",
+            "owner": "documentation",
         })
         await engine.dispatch("message.send", {
-            "recipient": "formatter", "task_id": task["id"],
-            "body": f"Under approved objective {objective['id']}, use tinyrig_file_write on {OWN_FILE} "
-                    f"with exactly '{CANARY}'. Then use tinyrig_task_update on note {task['id']} "
+            "recipient": "documentation", "task_id": task["id"],
+            "body": f"Under approved objective {objective['id']}, use write_file on {OWN_FILE} "
+                    f"with exactly '{CANARY}'. Then use update_task on note {task['id']} "
                     "to set status submitted with short evidence.",
         })
 
@@ -132,24 +132,24 @@ async def run(root, auth_from, executable, minimum_remaining):
             record = await engine.dispatch("task.show", {"id": task["id"]})
             return record if record["status"] == "submitted" else None
 
-        await wait_for("Native Implementer submitted the assigned edit", submitted)
+        await wait_for("Native Documentation seat submitted the assigned edit", submitted)
         assert FORBIDDEN_FILE in tool_denials, "The live seat's scoped write guard was not exercised"
         assert not (repo / FORBIDDEN_FILE).exists()
         assert (repo / OWN_FILE).read_text() == CANARY
-        print("The Implementer's guarded file operation denied a cross-module write", flush=True)
+        print("The Documentation seat's guarded file operation denied a cross-module write", flush=True)
         await engine.dispatch("task.update", {"id": task["id"], "status": "completed"})
-        old = await engine.dispatch("seat.status", {"seat": "formatter"})
+        old = await engine.dispatch("seat.status", {"seat": "documentation"})
         assert (await engine.dispatch("seat.status", {"seat": "strategist"}))["thread"] != old["thread"]
-        await engine.dispatch("context.rotate", {"seat": "formatter"})
+        await engine.dispatch("context.rotate", {"seat": "documentation"})
 
         async def successor():
-            status = await engine.dispatch("seat.status", {"seat": "formatter"})
+            status = await engine.dispatch("seat.status", {"seat": "documentation"})
             if status["rotation"] == "failed":
                 raise RuntimeError(status.get("rotation_error"))
             return status if status["generation"] > old["generation"] else None
 
         fresh = await wait_for("Native successor initialized from the structured handover", successor)
-        history = await engine.dispatch("context.history", {"seat": "formatter"})
+        history = await engine.dispatch("context.history", {"seat": "documentation"})
         assert history[0]["handover"] and history[0]["archived_at"]
         assert {"turn/completed", "thread/tokenUsage/updated", "thread/status/changed"} <= observed
     finally:
@@ -165,7 +165,7 @@ async def run(root, auth_from, executable, minimum_remaining):
         await restarted.open(CodexRuntime(
             home, environments, project.seats, restarted.emit, restarted.tool, executable,
         ))
-        resumed = await restarted.dispatch("seat.status", {"seat": "formatter"})
+        resumed = await restarted.dispatch("seat.status", {"seat": "documentation"})
         assert resumed["state"] == "idle" and resumed["thread"] == fresh["thread"]
         assert (await restarted.dispatch("task.show", {"id": task["id"]}))["status"] == "completed"
         assert await restarted.dispatch("inbox.history", {})

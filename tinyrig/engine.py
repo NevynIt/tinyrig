@@ -694,7 +694,7 @@ class Engine:
             await self.archive(rotation["successor"])
         prompt = (
             "TinyRig is rotating this seat. Submit a concise structured handover via "
-            "tinyrig_context_handover during this turn. Include relevant decisions, references, "
+            "submit_handover during this turn. Include relevant decisions, references, "
             "open questions and the next authorized action. Use empty strings where appropriate. "
             "Keep credentials and transcripts out of the handover. Finish after submitting it."
         )

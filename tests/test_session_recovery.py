@@ -287,9 +287,9 @@ def test_blocked_delivery_preserves_assignment_and_passes_peer_notes(tmp_path):
             await engine.dispatch("message.send", {"recipient": "project_manager", "body": "Assign the example check."})
             await engine.step()
             _, pm_thread, pm_turn, _, _ = runtime.turns[-1]
-            await engine.tool(pm_thread, "tinyrig_task_update",
+            await engine.tool(pm_thread, "update_task",
                               {"id": task["id"], "owner": "formatter", "status": "assigned"}, pm_turn)
-            await engine.tool(pm_thread, "tinyrig_message_send", {
+            await engine.tool(pm_thread, "send_seat_message", {
                 "recipient": "formatter", "body": "Check the sample.", "task_id": task["id"],
             }, pm_turn)
             await runtime.complete(pm_thread, pm_turn)
@@ -306,7 +306,7 @@ def test_blocked_delivery_preserves_assignment_and_passes_peer_notes(tmp_path):
             await engine.dispatch("message.send", {"recipient": "normalizer", "body": "Ask about the example."})
             await engine.step()
             _, peer_thread, peer_turn, _, _ = runtime.turns[-1]
-            peer_note = await engine.tool(peer_thread, "tinyrig_message_send", {
+            peer_note = await engine.tool(peer_thread, "send_seat_message", {
                 "recipient": "formatter", "body": "Is the example available for reference?", "task_id": task["id"],
             }, peer_turn)
             await engine.step()

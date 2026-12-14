@@ -73,7 +73,7 @@ image_generation = true
 
 TinyRig enables Codex's native image tool for opted-in cloud seats when the service uses its existing ChatGPT login. The account and model must support image generation. It uses Codex allowance, and local inference or API-key seats run with image generation off. [OpenAI's image generation guide](https://learn.chatgpt.com/docs/image-generation)
 
-A seat with `file_write` can use `tinyrig_image_save` to copy a PNG from its current Codex conversation to a path inside its writable directories. It can then reference the saved file in its documentation or report. This works with the text tools and keeps the existing shell and file permissions. After changing the config, validate and restart the service. Start a fresh session for an existing seat to give it the updated tool catalogue.
+A seat with `file_write` can use `save_generated_image` to copy a PNG from its current Codex conversation to a path inside its writable directories. It can then reference the saved file in its documentation or report. This works with the text tools and keeps the existing shell and file permissions. After changing the config, validate and restart the service. Start a fresh session for an existing seat to give it the updated tool catalogue.
 
 ## Inspect seat instructions and access
 
@@ -81,8 +81,10 @@ A seat with `file_write` can use `tinyrig_image_save` to copy a PNG from its cur
 
 TinyRig assembles the role's base prompt, factory culture and protocol, selected fragments, project and seat instructions, then its own identity, permissions, working style, and routing instructions. The built-in instructions ask seats to research unfamiliar work through their available tools or a teammate and use the findings to choose a small test. Skills load on demand. Messages, task details, and handovers arrive at runtime. Keep role judgment in the template, repository facts in the project, and the behavior and evidence for a particular change in its task.
 
-TinyRig enforces the seat's file grants through its text tools and Codex sandbox profiles. Ordinary turns can use the seat's configured writable roots. Session handovers use a read-only profile. Task notes record operational decisions and leave the underlying access grants in place. Shell network access is off by default. An Environment seat can use configured download hosts, and a Researcher can have a separate hosted search grant.
+Seats use TinyRig tools such as `send_seat_message` and `list_tasks` to coordinate. Seats without a shell use scoped text tools such as `read_file` and `write_file`. Seats with a shell use native Codex tools such as `exec_command` for file access, and Codex enforces their filesystem and network grants. Check `tinyrig inspect SEAT` for the seat's access.
+
+Ordinary turns can use the seat's configured writable roots. Session handovers use a read-only profile. Task notes record operational decisions and leave the underlying access grants in place. Shell network access is off by default. An Environment seat can use configured download hosts, and a Researcher can have a separate hosted search grant.
 
 Use the state directory's `shared/SEAT` folders to hand off artifacts. Each seat manages its own folder and can read the others' files. Shell seats see these at `$TINYRIG_SHARED/SEAT` and have a private `$TMPDIR` for scratch work. Send the artifact path and the result it supports in the handoff.
 
-Validate edited TOML and restart the service. Saved conversations load updated instructions when resumed. Rotate a seat if it needs a new native tool catalogue. TinyRig enforces current permissions on calls from older conversations, too. [Refresh and rotate Codex sessions](operations.md#recover-and-manage-resources)
+Validate edited TOML and restart the service. Saved conversations load updated instructions when resumed. Start a fresh session to load a changed tool catalogue. [Refresh and rotate Codex sessions](operations.md#recover-and-manage-resources)
