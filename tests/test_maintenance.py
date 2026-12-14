@@ -1,5 +1,4 @@
 import asyncio
-from dataclasses import replace
 
 import pytest
 
@@ -11,9 +10,6 @@ from tinyrig.standing import FILENAME, MAX_BYTES
 def test_retires_maintenance_route_and_keeps_legacy_note(demo):
     project, database = demo
     manager = project.manager_seat
-    project = replace(project, seats=project.seats | {
-        manager: replace(project.seats[manager], capabilities=project.seats[manager].capabilities | {"task_report"}),
-    })
 
     async def workflow():
         engine = Engine(project, database, now=lambda: 1000)
@@ -22,9 +18,6 @@ def test_retires_maintenance_route_and_keeps_legacy_note(demo):
             "objective": scope["id"], "title": "Check the pipeline", "description": "Use the example.",
             "criteria": "Return the result.",
         })
-        assignment = {"id": task["id"], "owner": manager}
-        with pytest.raises(ValueError, match="execution seat"):
-            await engine.dispatch("task.update", assignment)
         with engine.db:
             row = engine.tasks.get_task(task["id"])
             engine.tasks.change(row, "human", "assign", owner=manager, status="assigned")

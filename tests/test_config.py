@@ -1,8 +1,11 @@
 from pathlib import Path
+import shutil
 
 import pytest
 
 from tinyrig.config import load
+
+PLANNING = Path(__file__).resolve().parents[1] / "examples/architecture-planning"
 
 FACTORY = '''
 schema_version = 1
@@ -107,8 +110,8 @@ def test_compiles_role_and_provenance(config_files):
     assert "Take reasonable risks within approved work and your sandbox." in alpha.prompt
     assert alpha.write == (project.repository / "modules/a",)
     assert alpha.shell and not project.seats["project_manager"].shell
-    assert "Keep ownership of the next action when work stalls" in project.seats["project_manager"].prompt
-    assert "Keep ownership of the next action when work stalls" not in alpha.prompt
+    assert "You coordinate tasks for the project." in project.seats["project_manager"].prompt
+    assert "You coordinate tasks for the project." not in alpha.prompt
     assert "Implement the module at modules/a." in alpha.prompt
     assert "Own alpha conversion." in alpha.prompt
     assert "Plan and verify work." not in alpha.prompt
@@ -214,3 +217,48 @@ module_path = "components/conversion"
     assert rebound.factory_path == shipped.factory_path
     assert rebound.seats["conversion"].write == (tmp_path / "components/conversion",)
     assert rebound.inbox_seat == "product" and rebound.manager_seat == "delivery"
+    assert "Send the approved objective ID, scope and conditions to delivery." in rebound.seats["product"].prompt
+    assert "Send operator questions and updates through product" in rebound.seats["delivery"].prompt
+
+
+def test_planning_example_combines_assignments_without_expanding_grants():
+    project = load(PLANNING / "factory.toml", PLANNING / "project.toml")
+    architect = project.seats["architect"]
+    assert project.inbox_seat == project.manager_seat == "architect"
+    assert set(project.seats) == {"architect", "reviewer", "researcher"}
+    assert architect.prompt.startswith("Own the design and plan.")
+    assert "You are the operator's Inbox contact." in architect.prompt
+    assert "You coordinate tasks for the project." in architect.prompt
+    assert architect.prompt.count("You can inspect any seat’s delivery queue.") == 1
+    assert "Send the approved objective ID" not in architect.prompt
+    assert "through architect" not in architect.prompt and "to architect" not in architect.prompt
+    assert [skill.name for skill in architect.skills] == ["tinyrig_operator_guide"]
+    assert [layer.source for layer in architect.prompt_layers].count("tinyrig.routing_protocol") == 1
+    assert {seat.name for seat in project.seats.values() if seat.web_search} == {"researcher"}
+    for seat in project.seats.values():
+        assert not {"build", "bench", "bench_shell", "environment_setup", "git_commit"} & seat.capabilities
+        assert set(seat.read) == {PLANNING / path for path in ("design", "plans", "reviews", "research")}
+    assert architect.write == (PLANNING / "design", PLANNING / "plans")
+    assert project.seats["reviewer"].write == (PLANNING / "reviews",)
+    assert project.seats["researcher"].write == (PLANNING / "research",)
+
+
+@pytest.mark.parametrize(("capabilities", "error"), [
+    ('["task_manage"]', "Inbox seat must be declared with message capability"),
+    ('["message"]', "task coordinator must be declared with task_manage capability"),
+])
+def test_combined_seat_requires_both_explicit_grants(tmp_path, capabilities, error):
+    directory = shutil.copytree(PLANNING, tmp_path / "planning")
+    project = directory / "project.toml"
+    project.write_text(project.read_text().replace('template = "architect"',
+                                                   f'template = "architect"\ncapabilities = {capabilities}'))
+    with pytest.raises(ValueError, match=error):
+        load(directory / "factory.toml", project)
+
+
+def test_only_configured_coordinator_can_receive_task_manage(tmp_path):
+    directory = shutil.copytree(PLANNING, tmp_path / "planning")
+    factory = directory / "factory.toml"
+    factory.write_text(factory.read_text().replace('"task_report",', '"task_report", "task_manage",'))
+    with pytest.raises(ValueError, match="only the task coordinator may have task_manage"):
+        load(factory, directory / "project.toml")

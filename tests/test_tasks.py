@@ -38,15 +38,26 @@ def test_note_authority_is_distinct_from_human_objective_approval(rig):
     with pytest.raises(ValueError, match="Unknown objective"):
         board.handle("task.create", {"title": "Question", "objective": "O999"}, "manager")
     objective = board.handle("objective.create", {"body": "Verify a codec"}, "human")["id"]
-    with pytest.raises(ValueError, match="Project Manager"):
+    with pytest.raises(ValueError, match="task coordinator"):
         board.handle("task.create", {"title": "Verify a codec", "objective": objective}, "strategist")
-    with pytest.raises(ValueError, match="execution seat"):
-        board.handle("task.create", {"title": "Verify a codec", "owner": "manager"}, "manager")
     task = board.handle("task.create", {"title": "Verify codec", "owner": "encoder", "objective": objective}, "manager")
     with pytest.raises(ValueError, match="current owner"):
         board.handle("task.update", {"id": task["id"], "status": "started"}, "testing")
     with pytest.raises(ValueError, match="ownership"):
         board.handle("task.update", {"id": task["id"], "owner": "testing"}, "encoder")
+
+
+def test_coordinator_can_own_and_reassign_work(rig):
+    _, board = rig
+    task = board.handle("task.create", {"title": "Draft the contract", "owner": "manager"}, "manager")
+    updated = board.handle("task.update", {"id": task["id"], "status": "started"}, "manager")
+    assert updated["owner"] == "manager" and updated["status"] == "started"
+    handed_off = board.handle("task.update", {"id": task["id"], "owner": "encoder"}, "manager")
+    assert handed_off["owner"] == "encoder" and handed_off["status"] == "started"
+    reclaimed = board.handle("task.update", {"id": task["id"], "owner": "manager"}, "manager")
+    assert reclaimed["owner"] == "manager"
+    with pytest.raises(ValueError, match="Unknown seat"):
+        board.handle("task.update", {"id": task["id"], "owner": "unknown"}, "manager")
 
 
 def test_legacy_task_migration_preserves_objectives_dependencies_and_history(tmp_path):

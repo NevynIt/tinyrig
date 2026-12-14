@@ -40,7 +40,7 @@ def _sender_name(sender: str) -> str:
 
 def _render_history(messages: list[dict[str, Any]]) -> str:
     if not messages:
-        return '<p class="empty">Send a message to the Strategist to begin.</p>'
+        return '<p class="empty">Send a message to begin.</p>'
     parts = []
     for message in messages:
         sender = message["sender"]
@@ -182,7 +182,7 @@ def _render_objectives(objectives: list[dict]) -> str:
     return "".join(parts)
 
 
-def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
+def _render_page(project: str, history: str, activity: dict[str, str], inbox_seat: str) -> str:
     project = escape(project)
     return f"""<!doctype html>
 <html lang="en">
@@ -259,7 +259,7 @@ def _render_page(project: str, history: str, activity: dict[str, str]) -> str:
     </header>
     <section id="history" class="history" role="log" aria-label="Message history" tabindex="0">{history}</section>
     <form id="compose">
-      <label for="message">Message to the Strategist</label>
+      <label for="message">Message to {escape(_sender_name(inbox_seat))}</label>
       <textarea id="message" rows="3" required></textarea>
       <div class="actions">
         <label class="authorize"><input id="authorize" type="checkbox"> Authorize work described in this message</label>
@@ -386,7 +386,7 @@ def _authenticated(header: str, expected: bytes) -> bool:
     return hmac.compare_digest(supplied, expected)
 
 
-def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Application:
+def create_inbox(project: str, password: str, dispatch: Dispatch, *, inbox_seat: str = "strategist") -> web.Application:
     if not password:
         raise ValueError("An Inbox password is required")
     username = os.environ.get("TINYRIG_INBOX_USERNAME", "operator")
@@ -413,7 +413,7 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
         messages = await dispatch("inbox.history", {}, "human")
         status = await dispatch("inbox.activity", {}, "human")
         return web.Response(
-            text=_render_page(project, _render_history(messages), _render_activity(status)),
+            text=_render_page(project, _render_history(messages), _render_activity(status), inbox_seat),
             content_type="text/html",
         )
 
@@ -689,8 +689,8 @@ def create_inbox(project: str, password: str, dispatch: Dispatch) -> web.Applica
 
 
 async def start_inbox(project: str, port: int, password: str, dispatch: Dispatch, *,
-                      host: str = "127.0.0.1") -> web.AppRunner:
-    runner = web.AppRunner(create_inbox(project, password, dispatch), access_log=None)
+                      host: str = "127.0.0.1", inbox_seat: str = "strategist") -> web.AppRunner:
+    runner = web.AppRunner(create_inbox(project, password, dispatch, inbox_seat=inbox_seat), access_log=None)
     await runner.setup()
     try:
         await web.TCPSite(runner, host=host, port=port).start()

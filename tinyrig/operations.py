@@ -16,7 +16,7 @@ OPERATIONS = {
     "environment.packages.status": ("environment_setup", "Read the factory's managed package list and last rebuild result.", {}, {}),
     "environment.packages.set": ("environment_setup", "Replace the factory image package list. The launcher rebuilds and restarts after active work finishes.",
                                  {"packages": TEXTS}, {}),
-    "message.send": ("message", "Send a message to a seat. The Strategist can also address the human. The runtime supplies your sender identity.",
+    "message.send": ("message", "Send a message to another seat. The Inbox contact can also address the human. The runtime supplies your sender identity.",
                      {"recipient": TEXT, "body": TEXT}, {"task_id": TEXT}),
     "queue.list": (None, "Inspect a seat’s active deliveries and incoming queue. Results contain message IDs, bodies "
                    "and wait reasons. Use next_offset to page.", {"seat": TEXT}, {"limit": INT, "offset": INT}),
@@ -40,10 +40,10 @@ OPERATIONS = {
                      {"body": TEXT}, {}),
     "task.list": ("task_read", "Read the team's task notes.", {}, {"status": TEXT, "seat": TEXT}),
     "task.show": ("task_read", "Read a task note, its evidence, and edit history.", {"id": TEXT}, {}),
-    "task.create": ("task_manage", "Record a task note. Send a message separately when someone needs to act.",
+    "task.create": ("task_manage", "Record a task note for yourself or another seat. Message the recipient when you delegate work.",
                     {"title": TEXT}, {"description": TEXT, "criteria": TEXT, "objective": TEXT, "owner": TEXT,
                                       "priority": INT, "next_step": TEXT}),
-    "task.update": ("task_report", "Update the note you own. Project Manager may edit any note and change ownership. "
+    "task.update": ("task_report", "Update the note you own. The task coordinator may edit any note and change ownership. "
                     "Notes never start, stop, or authorize work. Send decisions and requests directly.",
                     {"id": TEXT}, {"title": TEXT, "description": TEXT, "criteria": TEXT, "owner": TEXT,
                                    "status": TEXT, "reason": TEXT, "pause_reason": TEXT, "evidence": TEXT,

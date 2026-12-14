@@ -200,7 +200,8 @@ async def _run(project, state, socket_path, *, password, port, executable, inbox
             )
         await engine.open(runtime)
         if password:
-            inbox = await start_inbox(project.name, port, password, engine.dispatch, host=inbox_host)
+            inbox = await start_inbox(project.name, port, password, engine.dispatch,
+                                      host=inbox_host, inbox_seat=project.inbox_seat)
             LOG.info("Inbox listening on http://%s:%s", inbox_host, port)
         control = await asyncio.start_unix_server(connected, path=socket_path, limit=MAX_REQUEST)
         socket_path.chmod(0o600)

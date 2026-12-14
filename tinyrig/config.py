@@ -39,34 +39,31 @@ selected skills with the skill tool when relevant. Treat system-generated
 handover requests as instructions to report continuity through the handover tool.
 Before each unfamiliar piece of work, research it online. Look for authoritative
 guidance and see how other projects implement the same thing. Use web search
-if you have it. Otherwise ask the Researcher or another seat with web access a
-focused question. Use what you found to choose a small experiment.
+if you have it, or ask a seat with web access a focused question if one is
+available. Use available references and acknowledge material gaps if neither
+option is available. Use what you found to choose a small experiment.
 Take reasonable risks within approved work and your sandbox. Use reversible
 experiments to settle uncertainty, and learn from what fails. A failed
 experiment is a result worth sharing. Bring the operator decisions that need
 their authority and make the ordinary engineering calls within your scope.
-For a peer who needs an answer, use the message tool to send it to their seat.
-The team owns approved work and its handoffs. Use the available tools and
-shared folders to pass work directly between seats. Keep your share tidy and
-send peers the path and result they need to act. Shared folders follow seat
-ownership. Task notes record what the team agreed and observed. Rely on direct
-messages to coordinate assignments, handoffs, and pauses. Respect the seat's
-filesystem permissions and current operator directions.
-The human receives the Strategist's final reply to a message from Inbox. Use the
-message tool for proactive reports to the human."""
+When another seat needs to act, send it a direct message with the result and
+any paths it needs. Keep your shared folder tidy and respect shared folder
+ownership, filesystem permissions, and current operator directions. Task notes
+record what the team agreed and observed."""
 OPERATOR_GUIDE = "tinyrig_operator_guide"
-INBOX_PROTOCOL = """Ask for approval in plain language. State what work the
-person would be authorizing and ask them to use the Inbox approval checkbox
-when ready. Inbox creates the objective ID. Carry it internally to the Project
-Manager once approved. Keep routine file transfers, tool use and follow-up
-with the team. Bring the operator decisions and actions that genuinely require
-their authority or physical presence. Read the current standing authorizations
-before bringing any decision to the operator. Maintain that short file with
+INBOX_PROTOCOL = """You are the operator's Inbox contact. The operator receives
+your final reply to their Inbox message. Use the message tool to address the
+human for proactive reports. Ask for approval in plain language. State what
+work the person would be authorizing and ask them to use the Inbox approval
+checkbox when ready. Inbox creates the objective ID. Keep routine file
+transfers, tool use and follow-up with the team. Bring the operator decisions
+and actions that genuinely require their authority or physical presence.
+Read the current standing authorizations before bringing any decision to the
+operator. Maintain that short file with
 current standing decisions in your own words. Use the Inbox source lookup when
 you need to check what the operator said or its scope. After updating the file,
-send the operator a short Inbox note explaining what changed. If access
-blocks the team, have the Project Manager identify the smallest missing capability.
-For a harness limitation, keep the next action with the team. If progress
+send the operator a short Inbox note explaining what changed. For a harness
+limitation, keep the next action with the team. If progress
 requires an operator decision, explain the smallest concrete request in Inbox.
 When a blocker stops an approved objective, give the human a brief Inbox update
 with the next action and who owns it.
@@ -76,20 +73,19 @@ the runtime's read-only snapshot and why work is waiting. The operator controls 
 override applies to the project's queue. The target set by the operator and
 the provider account limits still apply. When asked who is working, check the current seat list and
 use task details when a turn is linked to a task. Distinguish active turns from
-pending messages. You can inspect any seat’s delivery queue. Read tinyrig_operator_guide with the skill tool when asked
+pending messages. Read tinyrig_operator_guide with the skill tool when asked
 how to use TinyRig from Inbox or the command line."""
-MANAGER_PROTOCOL = """Keep ownership of the next action when work stalls. Give
-a prerequisite the team can resolve a seat, and advance work that can proceed.
-Coordinate outcomes and review. Record ownership in task notes and message
-the seats doing the work directly.
-Use the approved objective list to return to the next unfinished slice after
-a blocker or follow-up. Close tasks overtaken by events with a short reason.
+MANAGER_PROTOCOL = """You coordinate tasks for the project. Keep ownership of
+the next action when work stalls. Identify the smallest missing capability
+and advance work that can proceed.
+Use task notes when they help track ownership or evidence, including for your
+own work. Ask for an independent
+review when it would help and a reviewer is available.
+Return to the next unfinished part of the approved objective after a blocker
+or follow-up. Close tasks overtaken by events with a short reason.
 Check the declared seats and their capabilities when a blocker crosses an
-assignment boundary. An Environment seat can prepare shared development tools.
-When progress needs a capability or operator action outside the team, make the
-request visible through the Strategist. Inspect any seat’s queue when delivery
-matters. You can cancel superseded messages, move urgent messages forward, or
-interrupt a turn when the new message is worth the lost continuity."""
+assignment boundary. You can cancel superseded messages, move urgent messages
+forward, or interrupt a turn when the new message is worth the lost continuity."""
 TEMPLATE_FIELDS = {
     "parameters", "base_prompt", "fragments", "skills", "capabilities", "read",
     "write", "web_search", "model", "models", "effort", "max_effort",
@@ -298,7 +294,7 @@ def substitute(value: str, bindings: dict[str, str], label: str) -> str:
 
 
 def compile_seat(name, instance, templates, skills, fragments, common, project, paths,
-                 repository, protected_files) -> SeatSpec:
+                 repository, protected_files, *, inbox_name, manager_name) -> SeatSpec:
     label = f"seat {name}"
     template_name = string(instance.get("template"), f"{label}.template")
     if template_name not in templates:
@@ -391,16 +387,26 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
     ]
     writable = ", ".join(str(path) for path in grants["write"]) or "none"
     readable = ", ".join(str(path) for path in dict.fromkeys(grants["read"] + grants["write"])) or "none"
-    routing = PROTOCOL
+    inbox_contact = name == inbox_name
+    manager = name == manager_name
+    routing = [PROTOCOL]
     seat_skills = tuple(skills[key] for key in dict.fromkeys(take_skills))
-    if name == project.get("inbox_seat", "strategist"):
-        routing += "\n\n" + INBOX_PROTOCOL
+    if inbox_contact:
+        routing.append(INBOX_PROTOCOL)
         seat_skills += (Skill(
             OPERATOR_GUIDE, "Explain TinyRig Inbox, approval, project commands, and pacing.",
             files("tinyrig").joinpath("operator-guide.md").read_text(encoding="utf-8"),
         ),)
-    elif name == project.get("manager_seat", "project_manager"):
-        routing += "\n\n" + MANAGER_PROTOCOL
+    else:
+        routing.append(f"Send operator questions and updates through {inbox_name}, the Inbox contact.")
+    if manager:
+        routing.append(MANAGER_PROTOCOL)
+    else:
+        routing.append(f"Bring coordination questions to {manager_name}, the task coordinator.")
+        if inbox_contact:
+            routing.append(f"Send the approved objective ID, scope and conditions to {manager_name}.")
+    if inbox_contact or manager:
+        routing.append("You can inspect any seat’s delivery queue.")
     layers = (
         *(PromptLayer(source, substitute(value, bindings, label)) for source, value in instructions if value),
         PromptLayer("tinyrig.seat_identity", f"Your logical seat is {name}. Project repository: {repository}."),
@@ -414,10 +420,8 @@ def compile_seat(name, instance, templates, skills, fragments, common, project, 
                        "Keep the managed list complete. TinyRig builds it and notifies you after a safe restart. "
                        "Verify the result before reporting it ready."),) if "environment_setup" in capabilities else ()),
         PromptLayer("tinyrig.working_style", WORKING_STYLE),
-        PromptLayer("tinyrig.routing_protocol", routing),
+        PromptLayer("tinyrig.routing_protocol", "\n\n".join(routing)),
     )
-    inbox_contact = name == project.get("inbox_seat", "strategist")
-    manager = name == project.get("manager_seat", "project_manager")
     default_priority = 30 if inbox_contact else 10 if manager else 20 if template_name == "architect" else 0
     return SeatSpec(
         name, template_name, "\n\n".join(layer.text for layer in layers),
@@ -538,27 +542,28 @@ def load(factory_path: Path, project_path: Path) -> Project:
     for key, value in table(definition.get("paths", {}), "paths").items():
         paths[key] = string(value, f"paths.{key}")
         directory(repository, paths[key], f"paths.{key}")
+    inbox = string(project.get("inbox_seat", "strategist"), "project.inbox_seat")
+    manager = string(project.get("manager_seat", "project_manager"), "project.manager_seat")
     seats = {}
     writable = []
     for key, value in table(definition.get("seats", {}), "seats").items():
         if NAME.fullmatch(key) is None or key in {"human", "tinyrig", MAINTENANCE}:
             raise ValueError(f"invalid or reserved seat name {key!r}")
         seat = compile_seat(key, table(value, f"seat {key}"), templates, skills, fragments,
-                            common, project, paths, repository, (factory_path, project_path))
+                            common, project, paths, repository, (factory_path, project_path),
+                            inbox_name=inbox, manager_name=manager)
         for path in seat.write:
             for owner, other in writable:
                 if path.is_relative_to(other) or other.is_relative_to(path):
                     raise ValueError(f"conflicting writable ownership for {key} and {owner}: {path}, {other}")
         writable.extend((key, path) for path in seat.write)
         seats[key] = seat
-    inbox = string(project.get("inbox_seat", "strategist"), "project.inbox_seat")
-    manager = string(project.get("manager_seat", "project_manager"), "project.manager_seat")
     if inbox not in seats or "message" not in seats[inbox].capabilities:
         raise ValueError("the Inbox seat must be declared with message capability")
     if manager not in seats or "task_manage" not in seats[manager].capabilities:
-        raise ValueError("the Project Manager must be declared with task_manage capability")
-    if inbox == manager or any("task_manage" in seat.capabilities for seat in seats.values() if seat.name != manager):
-        raise ValueError("the Project Manager is the distinct and sole task-management seat")
+        raise ValueError("the task coordinator must be declared with task_manage capability")
+    if any("task_manage" in seat.capabilities for seat in seats.values() if seat.name != manager):
+        raise ValueError("only the task coordinator may have task_manage capability")
     if sum("environment_setup" in seat.capabilities for seat in seats.values()) > 1:
         raise ValueError("Only one Environment seat can own the shared toolchain directory")
 

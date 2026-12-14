@@ -5,9 +5,9 @@ from dataclasses import replace
 
 import pytest
 
-from test_engine_resources import Clock, Runtime, project
+from test_engine_resources import ROOT, Clock, Runtime, project
 from tinyrig.codex import CodexRuntime
-from tinyrig.config import LocalInference
+from tinyrig.config import LocalInference, load
 from tinyrig.engine import Engine
 from tinyrig.operations import native_tools
 
@@ -192,6 +192,49 @@ def test_one_turn_delivers_a_snapshot_and_keeps_each_receipt(tmp_path):
             assert all(engine.store.message(row["id"])["state"] == "failed" for row in active)
             assert "Arrived during the turn" in runtime.turns[-1][3]
             assert engine.store.message(later["id"])["turn"] != turn
+        finally:
+            await engine.close()
+
+    asyncio.run(verify())
+
+
+def test_combined_contact_keeps_operator_priority_and_coordinator_queue_controls(tmp_path):
+    async def verify():
+        example = ROOT / "examples/architecture-planning"
+        factory = load(example / "factory.toml", example / "project.toml")
+        engine = Engine(factory, tmp_path / "queue.db", Clock())
+        runtime = Runtime(engine)
+        await engine.open(runtime)
+        try:
+            await send(engine, "reviewer", "Review an existing draft.")
+            await engine.step()
+            reviewer_turn = runtime.turns[-1][2]
+            first = await send(engine, "reviewer", "Earlier evidence.")
+            second = await send(engine, "reviewer", "New urgent evidence.")
+            obsolete = engine.send("researcher", {"recipient": "reviewer", "body": "Superseded evidence."})
+            await engine.dispatch("queue.reorder", {"ids": [obsolete["id"]]})
+            operator = await engine.dispatch("inbox.send", {"body": "Check the review queue."})
+            page = await engine.dispatch("inbox.queue", {})
+            assert page["queued"][0]["id"] == operator["id"]
+            await engine.step()
+            assert runtime.turns[-1][0] == "architect"
+
+            page = await call(engine, "architect", "list", seat="reviewer")
+            assert page["active_deliveries"][0]["turn"] == reviewer_turn
+            with pytest.raises(ValueError, match="unavailable"):
+                await call(engine, "reviewer", "list", seat="architect")
+            await call(engine, "architect", "cancel", id=obsolete["id"], reason="Superseded")
+            order = await call(engine, "architect", "reorder", ids=[second["id"]])
+            assert order["order"] == [first["id"], second["id"]]
+            result = await call(engine, "architect", "interrupt", id=second["id"])
+            assert result["interrupt_requested"] and result["seat"] == "reviewer"
+            assert result["next_for_recipient"] == first["id"]
+            await engine.step()
+            seat, _, turn, text, _ = runtime.turns[-1]
+            assert seat == "reviewer" and turn != reviewer_turn
+            assert text.index("Earlier evidence.") < text.index("New urgent evidence.")
+            assert "Superseded evidence." not in text
+            assert engine.store.message(obsolete["id"])["state"] == "cancelled"
         finally:
             await engine.close()
 

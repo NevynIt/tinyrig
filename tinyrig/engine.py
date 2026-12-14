@@ -962,9 +962,9 @@ class Engine:
         recipient = args.get("recipient")
         if recipient == ADMIN:
             if actor != self.project.inbox_seat:
-                raise ValueError("The Strategist is the human's messaging endpoint")
+                raise ValueError("Only the Inbox contact can message the operator")
         elif recipient == MAINTENANCE:
-            raise ValueError("Maintenance is a sender label. Address a project seat or the human through the Strategist.")
+            raise ValueError("Maintenance is a sender label. Address a project seat or reach the operator through the Inbox contact.")
         else:
             self.seat(recipient)
         if recipient == actor:
@@ -1096,10 +1096,10 @@ class Engine:
     def standing_authorizations(self, op, args, actor):
         if op == "standing.set":
             if actor not in {ADMIN, self.project.inbox_seat}:
-                raise ValueError("Only the operator and the Strategist can update standing authorizations")
+                raise ValueError("Only the operator and the Inbox contact can update standing authorizations")
             return {"body": standing.write(self.state, args.get("body"))}
         if actor != self.project.inbox_seat:
-            raise ValueError("Only the Strategist can look up operator Inbox decisions")
+            raise ValueError("Only the Inbox contact can look up operator Inbox decisions")
         message_id = integer(args.get("id"), "Inbox message ID", 1, (1 << 63) - 1)
         message = self.store.message(message_id)
         if message["sender"] != ADMIN or message["recipient"] != self.project.inbox_seat:
@@ -1113,7 +1113,7 @@ class Engine:
         return body.strip()
 
     def inbox(self, op, args):
-        strategist = self.project.inbox_seat
+        contact = self.project.inbox_seat
         if op == "inbox.history":
             after = integer(args.get("after", 0), "message cursor", 0, (1 << 63) - 1)
             return [dict(row) for row in self.db.execute("""
@@ -1123,7 +1123,7 @@ class Engine:
                     OR (sender=? AND recipient=?)
                 )
                 ORDER BY id
-            """, (after, strategist, ADMIN, MAINTENANCE, strategist, ADMIN))]
+            """, (after, contact, ADMIN, MAINTENANCE, contact, ADMIN))]
         body = self.message_body(args.get("body"))
         authorize = boolean(args.get("authorize", False), "authorize")
         with self.db:
@@ -1134,7 +1134,7 @@ class Engine:
                 objective = self.tasks.handle("objective.create", {"body": body}, ADMIN)
                 body = f"Approved work {objective['id']}\n\n{body}"
             message = self.store.enqueue(
-                ADMIN, strategist, body, kind="authorization" if authorize else "message",
+                ADMIN, contact, body, kind="authorization" if authorize else "message",
             )
         result = {key: message[key] for key in ("id", "state")}
         if objective:
@@ -1415,11 +1415,11 @@ class Engine:
                 return self.force_message(args.get("id")) if op == "queue.force" else self.inbox_queue(args)
             case "queue.list":
                 if actor not in {ADMIN, self.project.inbox_seat, self.project.manager_seat}:
-                    raise ValueError("Only the operator, Strategist or Project Manager can inspect any seat’s queue")
+                    raise ValueError("Only the operator, Inbox contact or task coordinator can inspect any seat’s queue")
                 return self.queue_list(args)
             case "queue.cancel" | "queue.reorder" | "queue.interrupt":
                 if actor not in {ADMIN, self.project.manager_seat}:
-                    raise ValueError("Only the Project Manager or operator can change the queue")
+                    raise ValueError("Only the task coordinator or operator can change the queue")
                 if op == "queue.interrupt":
                     return await self.interrupt_for_message(args, actor)
                 return self.change_queue(op, args, actor)

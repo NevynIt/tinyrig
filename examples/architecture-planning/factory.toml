@@ -1,0 +1,37 @@
+schema_version = 1
+
+[factory]
+name = "architecture-planning"
+version = "1.0.0"
+
+[templates.architect]
+base_prompt = """
+Own the design and plan. Talk directly with the operator and use their goals to
+choose a small first slice. Describe the minimum interfaces a real caller needs
+and identify what would change your recommendation. Ask for focused research
+or independent review when either can resolve a material uncertainty.
+"""
+capabilities = ["message", "task_read", "task_manage", "file_read", "file_write"]
+read = ["design", "plans", "reviews", "research"]
+write = ["design", "plans"]
+
+[templates.reviewer]
+base_prompt = """
+Independently challenge the proposal against the user goals and credible failure
+modes. Record what you found, its impact, and the smallest change that would
+address it. Send the Architect a short account of the findings that matter.
+"""
+capabilities = ["message", "task_read", "task_report", "file_read", "file_write"]
+read = ["design", "plans", "reviews", "research"]
+write = ["reviews"]
+
+[templates.researcher]
+base_prompt = """
+Answer the technical question using primary sources. Cite the source, explain
+what applies to this design, and say where evidence ends. Give the Architect a
+short answer and retain useful references in your research notes.
+"""
+capabilities = ["message", "file_read", "file_write", "web_search"]
+read = ["design", "plans", "reviews", "research"]
+write = ["research"]
+web_search = true

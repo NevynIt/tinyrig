@@ -89,6 +89,12 @@ def demo(tmp_path):
     return load(ROOT / "factory.toml", repository / "project.toml"), tmp_path / "project.db"
 
 
+@pytest.fixture
+def planning(tmp_path):
+    repository = shutil.copytree(ROOT / "examples/architecture-planning", tmp_path / "planning")
+    return load(repository / "factory.toml", repository / "project.toml"), tmp_path / "project.db"
+
+
 def label(project, text):
     return subprocess.check_output(
         [sys.executable, "-B", "-m", "integration.label", text], cwd=project.repository, text=True,
@@ -223,6 +229,136 @@ def test_inbox_objective_to_verified_results(demo):
             assert not activity["working"] and not activity["open_tasks"]
             assert not native.active
             assert set(native.started) == {"strategist", "project_manager", "normalizer", "formatter"}
+        finally:
+            await engine.close()
+
+    asyncio.run(run())
+
+
+def test_combined_architect_takes_approval_through_independent_review(planning):
+    project, database = planning
+
+    async def run():
+        engine = Engine(project, database, now=lambda: 1000, extensions=Deployment(project, database.parent))
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            await engine.dispatch("inbox.send", {"body": "What is the smallest offline slice?"})
+            await engine.step()
+            assert list(native.active) == ["architect"]
+            await native.complete("architect", "Save and reopen a short note on one device.")
+            assert not native.active
+            assert await engine.dispatch("objective.list", {}) == []
+            assert await engine.dispatch("task.list", {}) == []
+
+            approval = await engine.dispatch("inbox.send", {"body": "Design that offline slice.", "authorize": True})
+            await engine.step()
+            objective = approval["objective"]
+            assert f"Approved work {objective}" in native.active["architect"].text
+            assert await native.call("architect", "standing.source", id=approval["id"]) == {
+                "id": approval["id"], "body": f"Approved work {objective}\n\nDesign that offline slice.",
+            }
+            assert "tinyrig_task_create" in native.started["architect"]
+            with pytest.raises(ValueError, match="unavailable"):
+                await native.call("architect", "objective.create", body="Approve implementation too.")
+            with pytest.raises(ValueError, match="authenticated human"):
+                await engine.dispatch("inbox.send", {"body": "Approve implementation", "authorize": True},
+                                      actor="architect")
+            with pytest.raises(ValueError, match="unexpected or missing arguments"):
+                await native.call("architect", "message.send", recipient="reviewer", body="Scope", sender="human")
+            with pytest.raises(ValueError, match="different seat"):
+                await native.call("architect", "message.send", recipient="architect", body="Approval received.")
+            with pytest.raises(ValueError, match="outside this seat"):
+                await native.call("architect", "file.write", path="reviews/self.md", content="Independent review")
+            with pytest.raises(ValueError, match="Authoritative configuration"):
+                await native.call("architect", "file.read", path="project.toml")
+
+            design = await native.call("architect", "task.create", objective=objective, owner="architect",
+                                       title="Draft the offline design")
+            await native.call("architect", "file.write", path="design/storage.md", content="Use device-local storage.")
+            await native.call("architect", "task.update", id=design["id"], status="completed")
+            review = await native.call("architect", "task.create", objective=objective, owner="reviewer",
+                                       title="Review the offline design")
+            await native.call("architect", "message.send", recipient="reviewer", task_id=review["id"],
+                              body="Check design/storage.md for a material gap in offline recovery.")
+            thread = native.active["architect"].thread
+            await native.call("architect", "message.send", recipient="human",
+                              body="The draft is ready for independent review.")
+            await native.complete("architect", "I sent the draft status to the operator.")
+
+            assert list(native.active) == ["reviewer"]
+            assert "Use device-local storage." in (
+                await native.call("reviewer", "file.read", path="design/storage.md")
+            )["content"]
+            with pytest.raises(ValueError, match="Only the Inbox contact"):
+                await native.call("reviewer", "message.send", recipient="human", body="I'm the Inbox contact.")
+            finding = "Verify the note can be reopened after the app closes."
+            await native.call("reviewer", "file.write", path="reviews/storage.md", content=finding)
+            await native.call("reviewer", "task.update", id=review["id"], status="submitted", evidence=finding)
+            await native.call("reviewer", "message.send", recipient="architect", task_id=review["id"], body=finding)
+            await native.complete("reviewer")
+
+            assert list(native.active) == ["architect"] and native.active["architect"].thread == thread
+            assert finding in native.active["architect"].text
+            await native.call("architect", "file.write", path="plans/checks.md", content=finding)
+            await native.call("architect", "task.update", id=review["id"], status="completed")
+            report = "Design and independent review are complete. The plan includes reopening the saved note."
+            await native.call("architect", "message.send", recipient="human", body=report)
+            await native.complete("architect", "Reviewed the findings.")
+
+            history = await engine.dispatch("inbox.history", {})
+            assert [row["sender"] for row in history] == ["human", "architect", "human", "architect", "architect"]
+            assert history[-1]["body"] == report
+            assert (await engine.dispatch("objective.list", {}))[0]["id"] == objective
+            assert engine.db.execute("SELECT COUNT(*) FROM objectives").fetchone()[0] == 1
+            assert engine.db.execute("SELECT COUNT(*) FROM messages WHERE sender=recipient").fetchone()[0] == 0
+            assert set(native.persisted.threads.values()) == {"architect", "reviewer"}
+            assert len(native.persisted.threads) == 2 and not native.active
+        finally:
+            await engine.close()
+
+    asyncio.run(run())
+
+
+def test_one_seat_can_own_and_finish_its_approved_work(planning):
+    project, database = planning
+    config = project.project_path
+    config.write_text(config.read_text().split("[seats.reviewer]")[0])
+    project = load(project.factory_path, config)
+    assert set(project.seats) == {project.inbox_seat} == {project.manager_seat}
+
+    async def run():
+        engine = Engine(project, database, now=lambda: 1000, extensions=Deployment(project, database.parent))
+        native = FakeCodex(engine)
+        await engine.open(native)
+        try:
+            approved = await engine.dispatch("inbox.send", {"body": "Plan the first offline check.", "authorize": True})
+            await engine.step()
+            task = await native.call("architect", "task.create", objective=approved["objective"], owner="architect",
+                                     title="Plan the first check")
+            await native.call("architect", "file.write", path="plans/first.md", content="Save a note and reopen it.")
+            await native.call("architect", "task.update", id=task["id"], status="completed", evidence="plans/first.md")
+            thread = native.active["architect"].thread
+            await native.complete("architect", "The verification plan is saved in plans/first.md.")
+            assert not native.active
+            assert (await engine.dispatch("task.show", {"id": task["id"]}))["status"] == "completed"
+        finally:
+            await engine.close()
+
+        engine = Engine(project, database, now=lambda: 1000)
+        resumed = FakeCodex(engine, native.persisted)
+        await engine.open(resumed)
+        try:
+            await engine.dispatch("inbox.send", {"body": "Where is the plan?"})
+            for _ in range(3):
+                await engine.step()
+                await asyncio.sleep(0)
+            assert resumed.resumed == {"architect": thread} and not resumed.started
+            await resumed.complete("architect", "See plans/first.md.")
+            history = await engine.dispatch("inbox.history", {})
+            assert [(row["sender"], row["recipient"]) for row in history] == [
+                ("human", "architect"), ("architect", "human"), ("human", "architect"), ("architect", "human"),
+            ]
         finally:
             await engine.close()
 

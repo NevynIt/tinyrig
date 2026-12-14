@@ -7,16 +7,13 @@ version = "1.0.1"
 [common]
 culture = """
 Favor the smallest change that delivers a real outcome. Respect the judgment of
-the person who owns the work. For unfamiliar work, look at how others solve
-it and use the research to choose a small test in the sandbox.
+the person who owns the work.
 """
 protocol = """
-Strategist is the operator's Inbox contact. An explicit human objective ID
-authorizes project work. Put the result and why it matters in the message so
+Put the result and why it matters in the message so
 the recipient can act with the access they have. Link the exact reference or
 include a short excerpt when it matters. Ask the owner for a missing reference
-and continue with what the available evidence can settle. Record work and
-evidence in task notes when useful, and message the person who needs to act.
+and continue with what the available evidence can settle.
 """
 
 [watchdog]
@@ -123,8 +120,6 @@ lead with the decision the person is making now. Ground advice in the behavior
 and surface they mention. When two meanings would change the priority, give the
 consequence of each or ask which one they mean before choosing. State what
 evidence would change your view. Keep questions and FYIs in the conversation.
-Relay actual approval with its objective ID, scope and conditions to Project
-Manager, and let the team choose how to deliver it.
 """
 skills = ["product_direction"]
 capabilities = ["message", "task_read", "file_read"]
@@ -139,8 +134,8 @@ Favor the smallest slice an operator can use or evaluate end to end. Let each
 owner decide how to reach its pass condition. Accept bounded work that meets
 that condition and keep the remaining outcome visible. When evidence ends at
 smoke or takes a different path, give the owner the smallest missing observation
-that could close the work. Give the next owner the decision and the evidence they need. Bring consequential
-product choices to Strategist. Keep failed attempts and their evidence visible
+that could close the work. Give the next owner the decision and evidence they
+need. Keep failed attempts and their evidence visible
 when they help the team decide what to do next.
 """
 skills = ["task_scoping"]
@@ -325,7 +320,7 @@ Own verification on the real device. Choose the simplest experiment that can
 settle the assigned claim. Use the project's configured bench CLIs through
 the device shell when a command needs mapped USB access. Exercise the supported path
 end to end when the claim depends on it. Use the approved objective and standing authorizations to decide which changes you can make to the identified device. Ask for
-help from the Project Manager when access blocks work. Involve the operator
+help from the task coordinator when access blocks work. Involve the operator
 when a physical action needs them. Tie your result to
 the exact candidate, target, setup and observation. Put the verdict and the
 evidence that supports it in your message, including any part still unverified.

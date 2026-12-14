@@ -33,9 +33,9 @@ Keep state outside the repository. Stop the service before backing up `project.d
 
 ## Assign and verify work
 
-In Inbox, send questions and feedback with the approval box clear. To approve a defined scope, check **Authorize work described in this message**. For terminal-only use, record the scope with `tinyrig objective authorize "Approved scope and success check"`, then route the returned ID with `tinyrig seat send strategist "Approved objective O001"`. Substitute the actual objective ID and configured Inbox seat. For ordinary CLI messages, use `tinyrig seat send SEAT "QUESTION"` and read replies with `tinyrig message list SEAT`.
+In Inbox, send questions and feedback with the approval box clear. To approve a defined scope, check **Authorize work described in this message**. For terminal-only use, record the scope with `tinyrig objective authorize "Approved scope and success check"`, then route the returned ID with `tinyrig seat send SEAT "Approved objective O001"`. Substitute the actual objective ID and configured Inbox seat. For ordinary CLI messages, use `tinyrig seat send SEAT "QUESTION"` and read replies with `tinyrig message list SEAT`.
 
-The Project Manager coordinates ownership and review by message. Use advisory task notes to record an owner, status, next step, or evidence. The operator and Project Manager can edit notes, and seats can edit their own. Note updates leave delivery and file permissions in place. To pause work, message the owner, or use the seat controls to stop delivery to that seat.
+The task coordinator organizes work and can perform it. Use advisory task notes to record an owner, status, next step, or evidence. The operator and coordinator can edit or reassign any note. Owners with `task_report` can update their own notes. Note updates leave delivery and file permissions in place. To pause work, message the owner or use the seat controls to stop delivery to that seat.
 
 | Action | Command |
 | --- | --- |
@@ -68,15 +68,15 @@ Open the allowance ring to adjust the outer pacing dial and the inner reset targ
 
 The next reset appears in the browser's local time. The 24-hour chart shows cloud turns started per minute and allowance remaining in 15-minute buckets. **Linear baseline** shows an even drawdown to zero over the allowance window. **Dial plan** previews the current pacing and reserve settings. Resets and missing samples break the measured allowance line.
 
-The Strategist has a [built-in operator quick reference](../tinyrig/operator-guide.md) and can explain these controls from Inbox.
+The Inbox contact has a [built-in operator quick reference](../tinyrig/operator-guide.md) and can explain these controls from Inbox.
 
 ### Standing authorizations and harness updates
 
-Standing authorizations live in a 2 KiB file in project state. The operator and Strategist can update it. The Strategist checks it before asking for decisions and sends an Inbox note after an update. Use `tinyrig standing show` or `tinyrig standing set "DECISIONS"` from the host. To send a harness update labelled **Maintenance**, use `tinyrig maintenance send "UPDATE"`. `tinyrig maintenance list` shows the archive.
+Standing authorizations live in a 2 KiB file in project state. The operator and Inbox contact can update it. The contact checks it before asking for decisions and sends an Inbox note after an update. Use `tinyrig standing show` or `tinyrig standing set "DECISIONS"` from the host. To send a harness update labelled **Maintenance**, use `tinyrig maintenance send "UPDATE"`. `tinyrig maintenance list` shows the archive.
 
 ## Seat priority and message queues
 
-The Strategist, Project Manager, and operator can inspect all seat queues. The Project Manager and operator can promote or cancel waiting messages and interrupt a turn to prioritize urgent work. Force send is an operator action.
+The Inbox contact, task coordinator, and operator can inspect all seat queues. The coordinator and operator can promote or cancel waiting messages and interrupt a turn to prioritize urgent work. Force send is an operator action.
 
 | Action | Command |
 | --- | --- |
@@ -86,7 +86,7 @@ The Strategist, Project Manager, and operator can inspect all seat queues. The P
 | Cancel a waiting message and keep the reason in history | `tinyrig queue cancel 42 --reason "Superseded by message 43"` |
 | Promote a message and interrupt the recipient's active turn | `tinyrig queue interrupt 42` |
 
-When normal admission is open, eligible operator messages to the Strategist and Strategist messages to the Project Manager come first. Forced messages come next, then manual promotions. If `prefer_warm_seats` is enabled, seats that finished a turn in their current conversation within the last 45 minutes get preference before seat priority is applied. Default seat priorities are 30 for the Inbox seat, 20 for Architect, 10 for the Project Manager, and 0 for other seats. Override them with `priority` in `[seats.NAME]`. Pending messages from the same sender to the same recipient keep their order, and promotion also moves earlier messages on that route forward. The initial Codex session check can briefly reserve a slot while other slots take work.
+When normal admission is open, eligible operator messages to the Inbox contact come first, followed by messages from the contact to the coordinator when the assignments are split. Forced messages come next, then manual promotions. If `prefer_warm_seats` is enabled, seats that finished a turn in their current conversation within the last 45 minutes get preference before seat priority is applied. Default seat priority is 30 for the Inbox contact, 10 for a separate coordinator, 20 for other seats using the Architect template, and 0 for other seats. Override it with `priority` in `[seats.NAME]`. Pending messages from the same sender to the same recipient keep their order, and promotion also moves earlier messages on that route forward. The initial Codex session check can briefly reserve a slot while other slots take work.
 
 When a seat gets a slot, TinyRig can deliver several waiting messages in one turn, each with its own sender, ID, and delivery receipt. Messages arriving during an active turn wait for the next turn. Force sends and session handovers each use their own turn.
 
@@ -108,7 +108,7 @@ Use `tinyrig budget pause` to hold new cloud turns, including ordinary operator 
 - **Recover a seat.** TinyRig checks or reloads saved threads when work is eligible. A confirmed missing thread gets a new generation. A thread still running holds delivery to that seat. If the model is at capacity, TinyRig waits 30 seconds before checking the seat again and keeps the original delivery receipt. Other seats can continue. If App Server stops responding, TinyRig reconnects and uses the saved threads. Use `tinyrig seat stop SEAT` or `tinyrig seat resume SEAT` to control a seat directly.
 - **Refresh instructions.** Restart at a quiet boundary after changing the TOML. Check the running layers with `tinyrig prompt SEAT`. To load a saved conversation immediately, use `tinyrig seat resume SEAT` and check for `thread_binding` set to `bound`. Resume activates the seat and keeps its thread and generation.
 - **Inspect context or request a fresh thread.** Run `tinyrig context status` for occupancy. Codex handles native compaction within the same thread. With cloud API-key login TinyRig sets the auto-compaction trigger to 180,000 tokens. For local models it sets the trigger to three-quarters of the configured context. Use `tinyrig context rotate SEAT` to request a fresh thread at a turn boundary. The successor receives a short handover and the seat keeps its messages. `tinyrig context history SEAT` shows generations and handovers. Legacy `[context]` thresholds are ignored. Reissue a rotation if an upgrade marked it as a legacy pending request. [Codex compaction setting](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)
-- **Check the watchdog.** `tinyrig watchdog status` shows the interval and last reminder. The watchdog queues at most one pending or active reminder for the Project Manager, who decides whether work needs attention. Use `tinyrig watchdog interval MINUTES` to adjust the interval.
+- **Check the watchdog.** `tinyrig watchdog status` shows the interval and last reminder. The watchdog queues at most one pending or active reminder for the task coordinator, who decides whether work needs attention. Use `tinyrig watchdog interval MINUTES` to adjust the interval.
 
 For native terminal history, stop the service and use an empty directory outside your checkouts under the service account. Set `STATE_DIR` and `THREAD_ID` for the instance and run `CODEX_HOME="$STATE_DIR/codex" codex resume "$THREAD_ID" --cd "$PWD" -a never`. Inspect the history without submitting a turn, close the client, then restart the service. This was exercised with the native terminal client. Direct desktop attachment remains unverified. [Codex remote connections](https://learn.chatgpt.com/docs/remote-connections)
 

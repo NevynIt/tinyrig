@@ -533,10 +533,14 @@ def test_inbox_distinguishes_paused_work_from_active_turns_and_seat_errors(tmp_p
     asyncio.run(verify())
 
 
-def test_mandatory_watchdog_queues_one_plain_manager_reminder_even_when_paused(tmp_path):
+@pytest.mark.parametrize("combined", [False, True])
+def test_mandatory_watchdog_queues_one_plain_coordinator_reminder_even_when_paused(tmp_path, combined):
     async def verify():
         clock = Clock()
-        engine = Engine(project(), tmp_path / "watchdog.db", clock)
+        example = ROOT / "examples/architecture-planning"
+        factory = load(example / "factory.toml", example / "project.toml") if combined else project()
+        coordinator = factory.manager_seat
+        engine = Engine(factory, tmp_path / "watchdog.db", clock)
         runtime = Runtime(engine)
         await engine.open(runtime)
         try:
@@ -546,16 +550,22 @@ def test_mandatory_watchdog_queues_one_plain_manager_reminder_even_when_paused(t
             await engine.dispatch("budget.pause", {})
             clock.now += engine.watchdog()["interval_minutes"] * 60
             await engine.step()
-            reminder, = engine.store.queued("project_manager")
+            reminder, = engine.store.queued(coordinator)
             assert reminder["kind"] == "watchdog" and "standing authorizations" in reminder["body"]
-            assert not runtime.turns and not engine.store.queued("strategist")
+            assert not runtime.turns
+            assert engine.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
             clock.now += engine.watchdog()["interval_minutes"] * 60
             await engine.step()
-            assert [row["id"] for row in engine.store.queued("project_manager")] == [reminder["id"]]
+            assert [row["id"] for row in engine.store.queued(coordinator)] == [reminder["id"]]
             await engine.dispatch("budget.resume", {})
             await engine.step()
-            assert runtime.turns[-1][0] == "project_manager"
+            assert runtime.turns[-1][0] == coordinator
             assert "Current standing authorizations" in runtime.turns[-1][3]
+            clock.now += engine.watchdog()["interval_minutes"] * 60
+            await engine.step()
+            assert len(runtime.turns) == 1
+            assert engine.store.message(reminder["id"])["state"] == "delivered"
+            assert engine.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
         finally:
             await engine.close()
 

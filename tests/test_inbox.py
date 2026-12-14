@@ -51,7 +51,8 @@ def test_maintenance_update_has_its_own_inbox_and_seat_identity(tmp_path):
     asyncio.run(verify())
 
 
-def test_authenticated_inbox_exchanges_messages_with_router():
+@pytest.mark.parametrize("contact", ["strategist", "architect"])
+def test_authenticated_inbox_exchanges_messages_with_router(contact):
     async def verify():
         calls = []
         messages = []
@@ -79,7 +80,8 @@ def test_authenticated_inbox_exchanges_messages_with_router():
                 ]
             )
 
-        async with TestClient(TestServer(create_inbox("Project & partner", PASSWORD, dispatch))) as client:
+        async with TestClient(TestServer(create_inbox("Project & partner", PASSWORD, dispatch,
+                                                      inbox_seat=contact))) as client:
             response = await client.get("/")
             assert response.status == 401
             assert response.headers["WWW-Authenticate"].startswith("Basic ")
@@ -90,6 +92,7 @@ def test_authenticated_inbox_exchanges_messages_with_router():
             assert response.status == 200
             page = await response.text()
             assert "Project &amp; partner" in page
+            assert f'Message to {contact.title()}</label>' in page
             assert 'id="budget-history"' in page and 'id="budget-reset"' in page
             assert 'id="dial-linear" aria-label="Set linear pacing"' in page
             assert 'href="task-summary">Tell me more</a>' in page

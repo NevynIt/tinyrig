@@ -5,7 +5,7 @@ The [shipped factory](../factory.toml) defines professions, prompts, skills, and
 ## Bring a project
 
 1. Copy the factory and example project TOML into your repository. Keep them together at the root, in `rig/`, or in `.tinyrig/`. `project.repository` is relative to `project.toml` unless you give an absolute path. Use `repository = ".."` when the TOML files are one directory below the repository root.
-2. Keep the project's `factory` and `factory_version` aligned with `[factory].name` and `[factory].version`. Set the project name and instructions, declare a distinct Inbox seat and Project Manager, and choose the other seats you need. The Inbox seat needs `message`. The Project Manager is the only seat that can hold `task_manage`.
+2. Keep the project's `factory` and `factory_version` aligned with `[factory].name` and `[factory].version`. Set the project name and instructions, [choose who handles Inbox and coordination](#inbox-and-coordination), and declare any other seats you need.
 3. Create and bind the actual directories. Give each writing seat its own directory tree, and include shared inputs in its read grants. Replace the example's module assignments and verification commands with your own.
 4. From the project directory, run `tinyrig validate`. Check the reported repository, factory version, seats, and private state path. Use `tinyrig inspect SEAT` on the seats that will write files or run commands. Then [start a persistent service](operations.md#host-the-service-privately).
 
@@ -29,6 +29,22 @@ TinyRig searches upward from the current directory and stops at the nearest Git 
 Project policy values take precedence over factory values. Use `${name}` in templates for a `[paths]` binding or a required seat parameter. Seat grants for skills, capabilities, paths, and hosted search can narrow the template. TOML model overrides follow the template's `models` allowlist or configured `model`, and `effort` is limited by `max_effort`. Use Inbox to view or change a seat's effective model, provider, and effort. Older `[tasks]` settings and `[watchdog].enabled` are accepted for compatibility and ignored. [Inbox model settings](operations.md#inbox-controls)
 
 The capabilities are `message`, `task_read`, `task_manage`, `task_report`, `file_read`, `file_write`, `build`, `web_search`, `git_commit`, `bench`, `bench_shell`, and `environment_setup`. `build` enables the native shell. Repository-wide `read = ["."]` is available through the text tools on seats without a native shell, as in the stock Architect template. Text tools exclude protected paths, the active configuration files, and symlinks.
+
+### Inbox and coordination
+
+Assign one Inbox contact with `inbox_seat` and one task coordinator with `manager_seat`. The defaults are `strategist` and `project_manager`. Use the same seat name in both fields to combine the responsibilities, including in a one-seat project.
+
+```toml
+[project]
+inbox_seat = "architect"
+manager_seat = "architect"
+```
+
+The Inbox contact needs `message`. The task coordinator needs `task_manage` and is the sole seat with that capability. The combined seat's template must permit both capabilities. Add `task_read` if the seat needs to read objectives and task notes. Assigning either responsibility preserves the seat's existing template, capability limits, and file grants.
+
+The contact answers the operator. With separate seats, it sends approved objectives to the coordinator. A combined seat can handle those objectives directly, own and update its own task notes, and delegate when useful. Only the operator can authorize an objective. An independent review, when useful, comes from another seat or person.
+
+The [architecture-planning example](../examples/architecture-planning/README.md) shows a combined Architect and separate Reviewer and Researcher. The [Label Line demo](../examples/two-modules/README.md) shows separate Inbox and coordination seats.
 
 ### Optional seats
 

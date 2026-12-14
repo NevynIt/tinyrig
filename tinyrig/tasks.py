@@ -142,7 +142,7 @@ class TaskBoard:
                 return self.create_objective(args)
             if op == "task.create":
                 if actor not in ("human", self.manager):
-                    raise ValueError("The Project Manager or human records new task notes")
+                    raise ValueError("Only the operator or task coordinator can record new task notes")
                 return self.create_task(args, actor)
             if op == "task.update":
                 return self.update_note(args, actor)
@@ -216,20 +216,18 @@ class TaskBoard:
     def check_owner(self, owner):
         if owner is not None and owner not in self.seats:
             raise ValueError(f"Unknown seat {owner}")
-        if owner == self.manager:
-            raise ValueError("The Project Manager coordinates work. Choose an execution seat.")
 
     def update_note(self, args: dict, actor: str) -> dict:
         row = self.get_task(args.get("id"))
         if actor not in ("human", self.manager, row["owner"]):
-            raise ValueError("Only the operator, Project Manager or current owner can edit this note")
+            raise ValueError("Only the operator, task coordinator or current owner can edit this note")
         changes = {key: args[key] for key in (
             "owner", "status", "reason", "pause_reason", "evidence", "next_step",
             "title", "description", "criteria", "priority",
         ) if key in args}
         if "owner" in changes:
             if actor not in ("human", self.manager):
-                raise ValueError("The operator or Project Manager records ownership changes")
+                raise ValueError("The operator or task coordinator records ownership changes")
             changes["owner"] = changes["owner"] or None
             self.check_owner(changes["owner"])
         if "status" in changes and changes["status"] not in STATES:

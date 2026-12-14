@@ -1,0 +1,19 @@
+schema_version = 1
+
+[project]
+name = "Trail Notes architecture planning"
+factory = "architecture-planning"
+factory_version = "1.0.0"
+repository = "."
+inbox_seat = "architect"
+manager_seat = "architect"
+instructions = "Use design/context.md for the product brief. Keep work to design, plans, reviews, and research notes."
+
+[seats.architect]
+template = "architect"
+
+[seats.reviewer]
+template = "reviewer"
+
+[seats.researcher]
+template = "researcher"
